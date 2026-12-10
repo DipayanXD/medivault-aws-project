@@ -1218,8 +1218,8 @@ function createMedRow(med = {}) {
   const row = document.createElement("div");
   row.className = "med-row";
   row.innerHTML = `
-    <input type="text" class="med-name" placeholder="Medication (e.g., Paracetamol 500mg)" value="${escapeHtml(med.name || "")}" required>
-    <input type="text" class="med-dosage" placeholder="Dosage (e.g., 1 tab)" value="${escapeHtml(med.dosage || "")}">
+    <input type="text" class="med-name" placeholder="Medication (e.g., Amoxicillin)" value="${escapeHtml(med.name || "")}" required>
+    <input type="text" class="med-dosage" placeholder="Dosage (e.g., 500mg)" value="${escapeHtml(med.dosage || "")}">
     <input type="text" class="med-freq" placeholder="Frequency (e.g., Twice daily)" value="${escapeHtml(med.frequency || "")}">
     <input type="text" class="med-dur" placeholder="Duration (e.g., 5 days)" value="${escapeHtml(med.duration || "")}">
     <button type="button" class="btn btn-ghost btn-sm remove-med-btn" aria-label="Remove medication">&times;</button>
