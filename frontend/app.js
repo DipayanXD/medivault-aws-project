@@ -1,41 +1,74 @@
 /**
- * MediVault — Hospital Data Backup & Recovery System
- * Vanilla JavaScript client wired directly to Amazon API Gateway (HTTP API).
- * No mock datasets, no hardcoded AWS credentials.
+ * MediVault — Internal Hospital Management, Automated Backup & Recovery System
+ * Vanilla JavaScript client with extensible RBAC (`ROLE_PERMISSIONS`) and real AWS API calls.
+ * No mock datasets, no patient portal, no hardcoded AWS credentials.
  */
 
-// Paste your deployed Amazon API Gateway Invoke URL here (no trailing slash):
+// Paste your deployed Amazon API Gateway HTTP API Invoke URL here (no trailing slash):
 const API_BASE_URL = "https://YOUR-API-ID.execute-api.YOUR-REGION.amazonaws.com";
 
 const MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024; // 2,097,152 bytes (strictly 2 MB)
-const ALLOWED_EXTENSIONS = [".pdf", ".png", ".jpg", ".jpeg", ".txt", ".docx", ".xlsx", ".csv"];
+const ALLOWED_EXTENSIONS = [".pdf", ".png", ".jpg", ".jpeg", ".txt", ".docx", ".xlsx"];
 const OVERSIZE_ERROR_MESSAGE =
   "The file size is too large; it cannot be uploaded. Please reduce your file size to under 2 MB.";
 
-const VIEW_TITLES = {
-  dashboard: "Dashboard",
-  files: "Hospital Files",
-  backup: "Backup Management",
-  history: "Backup History",
-  restore: "Restore Files",
-  settings: "Settings",
+// Extensible RBAC permission registry (plug Cognito / JWT roles here in Future Scope)
+const ROLE_PERMISSIONS = {
+  doctor: new Set([
+    "patients:view",
+    "patients:create",
+    "records:view",
+    "records:upload",
+    "prescriptions:view",
+    "prescriptions:write",
+  ]),
+  admin: new Set([
+    "patients:view",
+    "patients:create",
+    "patients:manage",
+    "records:view",
+    "records:upload",
+    "prescriptions:view",
+    "prescriptions:write",
+    "backup:view",
+    "backup:manage",
+    "system:settings",
+  ]),
+};
+
+const VIEW_CONFIG = {
+  overview: { title: "Overview", permission: null },
+  patients: { title: "Patients", permission: "patients:view" },
+  prescriptions: { title: "Prescriptions", permission: "prescriptions:view" },
+  records: { title: "Medical Records", permission: "records:view" },
+  backup: { title: "Backup Management", permission: "backup:view" },
+  history: { title: "Backup History", permission: "backup:view" },
+  restore: { title: "Restore Files", permission: "backup:manage" },
+  settings: { title: "System Settings", permission: "system:settings" },
 };
 
 const state = {
-  activeView: "dashboard",
+  role: "doctor", // "doctor" | "admin"
+  activeView: "overview",
   searchQuery: "",
-  selectedFile: null,
-  selectedFileValid: false,
+  selectedPatientId: null,
+  editingPatientId: null,
+  editingRxId: null,
+  selectedRecordFile: null,
+  selectedRecordValid: false,
+  backupCategoryFilter: "all",
   selectedRestoreKey: null,
-  isBusyBackup: false,
-  isBusyUpload: false,
+  busy: {
+    upload: false,
+    backup: false,
+    patientSave: false,
+    rxSave: false,
+  },
   data: {
-    summary: null,
-    files: [],
-    retainedBackups: [],
-    history: [],
-    settings: null,
-    awsInfo: null,
+    patients: [],
+    prescriptions: [],
+    records: [],
+    backupStatus: null,
   },
   notifications: [],
 };
@@ -46,12 +79,17 @@ const dom = {
   sidebarCollapseBtn: document.getElementById("sidebarCollapseBtn"),
   sidebarCloseBtn: document.getElementById("sidebarCloseBtn"),
   mobileMenuBtn: document.getElementById("mobileMenuBtn"),
+  brandHomeLink: document.getElementById("brandHomeLink"),
+  adminNavSection: document.getElementById("adminNavSection"),
   navItems: Array.from(document.querySelectorAll(".nav-item[data-view]")),
   views: Array.from(document.querySelectorAll(".view")),
+  roleBtnDoctor: document.getElementById("roleBtnDoctor"),
+  roleBtnAdmin: document.getElementById("roleBtnAdmin"),
+  roleHeaderBadge: document.getElementById("roleHeaderBadge"),
   pageTitle: document.getElementById("pageTitle"),
+  globalSearchInput: document.getElementById("globalSearchInput"),
   awsStatusPill: document.getElementById("awsStatusPill"),
   awsStatusText: document.getElementById("awsStatusText"),
-  globalSearchInput: document.getElementById("globalSearchInput"),
   notificationToggleBtn: document.getElementById("notificationToggleBtn"),
   notificationCount: document.getElementById("notificationCount"),
   notificationDrawer: document.getElementById("notificationDrawer"),
@@ -62,82 +100,124 @@ const dom = {
   connectionErrorMessage: document.getElementById("connectionErrorMessage"),
   retryConnectionBtn: document.getElementById("retryConnectionBtn"),
 
-  // Dashboard
-  kpiTotalFiles: document.getElementById("kpiTotalFiles"),
-  kpiTotalFilesSub: document.getElementById("kpiTotalFilesSub"),
-  kpiStorageUsed: document.getElementById("kpiStorageUsed"),
-  kpiStorageUsedSub: document.getElementById("kpiStorageUsedSub"),
-  kpiLastBackup: document.getElementById("kpiLastBackup"),
-  kpiLastBackupSub: document.getElementById("kpiLastBackupSub"),
-  kpiNextBackup: document.getElementById("kpiNextBackup"),
-  kpiNextBackupSub: document.getElementById("kpiNextBackupSub"),
-  dashboardSystemBadge: document.getElementById("dashboardSystemBadge"),
-  dashboardBucketPath: document.getElementById("dashboardBucketPath"),
-  dashboardSyncSummary: document.getElementById("dashboardSyncSummary"),
-  dashboardScheduleLabel: document.getElementById("dashboardScheduleLabel"),
-  dashboardBackupNowBtn: document.getElementById("dashboardBackupNowBtn"),
-  dashboardRefreshBtn: document.getElementById("dashboardRefreshBtn"),
-  dashboardBackupFeedback: document.getElementById("dashboardBackupFeedback"),
-  recentFilesTableBody: document.getElementById("recentFilesTableBody"),
-  recentActivityTimeline: document.getElementById("recentActivityTimeline"),
+  // Overview (Doctor + Admin)
+  overviewDoctorPanel: document.getElementById("overviewDoctorPanel"),
+  overviewAdminPanel: document.getElementById("overviewAdminPanel"),
+  docKpiPatients: document.getElementById("docKpiPatients"),
+  docKpiRx: document.getElementById("docKpiRx"),
+  docKpiRecords: document.getElementById("docKpiRecords"),
+  docKpiAutoSave: document.getElementById("docKpiAutoSave"),
+  docKpiAutoSaveSub: document.getElementById("docKpiAutoSaveSub"),
+  quickNewPatientBtn: document.getElementById("quickNewPatientBtn"),
+  quickWriteRxBtn: document.getElementById("quickWriteRxBtn"),
+  quickUploadRecBtn: document.getElementById("quickUploadRecBtn"),
+  docRecentPatientsBody: document.getElementById("docRecentPatientsBody"),
+  docRecentRxBody: document.getElementById("docRecentRxBody"),
 
-  // Hospital Files
-  uploadForm: document.getElementById("uploadForm"),
-  uploadDepartment: document.getElementById("uploadDepartment"),
-  uploadedByInput: document.getElementById("uploadedByInput"),
-  uploadNotesInput: document.getElementById("uploadNotesInput"),
-  fileDropzone: document.getElementById("fileDropzone"),
-  fileInput: document.getElementById("fileInput"),
-  selectedFileBar: document.getElementById("selectedFileBar"),
-  selectedFileName: document.getElementById("selectedFileName"),
-  selectedFileSizeBadge: document.getElementById("selectedFileSizeBadge"),
-  removeSelectedFileBtn: document.getElementById("removeSelectedFileBtn"),
-  uploadValidationBanner: document.getElementById("uploadValidationBanner"),
-  uploadSubmitBtn: document.getElementById("uploadSubmitBtn"),
-  filterDepartment: document.getElementById("filterDepartment"),
-  filterFileStatus: document.getElementById("filterFileStatus"),
-  allFilesTableBody: document.getElementById("allFilesTableBody"),
+  admKpiTotalFiles: document.getElementById("admKpiTotalFiles"),
+  admKpiFilesSub: document.getElementById("admKpiFilesSub"),
+  admKpiStorage: document.getElementById("admKpiStorage"),
+  admKpiStorageSub: document.getElementById("admKpiStorageSub"),
+  admKpiLastBackup: document.getElementById("admKpiLastBackup"),
+  admKpiLastBackupSub: document.getElementById("admKpiLastBackupSub"),
+  admKpiNextBackup: document.getElementById("admKpiNextBackup"),
+  admKpiNextBackupSub: document.getElementById("admKpiNextBackupSub"),
+  admSystemBadge: document.getElementById("admSystemBadge"),
+  admBucketPath: document.getElementById("admBucketPath"),
+  admSyncSummary: document.getElementById("admSyncSummary"),
+  admScheduleLabel: document.getElementById("admScheduleLabel"),
+  admOverviewBackupBtn: document.getElementById("admOverviewBackupBtn"),
+  admOverviewRefreshBtn: document.getElementById("admOverviewRefreshBtn"),
+  admOverviewBackupFeedback: document.getElementById("admOverviewBackupFeedback"),
+  admRecentFilesBody: document.getElementById("admRecentFilesBody"),
+  admRecentTimeline: document.getElementById("admRecentTimeline"),
 
-  // Backup Management
-  pipeEventBridge: document.getElementById("pipeEventBridge"),
-  pipeEventBridgeState: document.getElementById("pipeEventBridgeState"),
-  pipeSourceBucket: document.getElementById("pipeSourceBucket"),
-  pipeSourceStats: document.getElementById("pipeSourceStats"),
-  pipeBackupBucket: document.getElementById("pipeBackupBucket"),
-  pipeBackupStats: document.getElementById("pipeBackupStats"),
-  pipeSnsTopic: document.getElementById("pipeSnsTopic"),
-  pipeSnsStatus: document.getElementById("pipeSnsStatus"),
-  scheduleForm: document.getElementById("scheduleForm"),
-  scheduleTimeField: document.getElementById("scheduleTimeField"),
-  scheduleTimeUtc: document.getElementById("scheduleTimeUtc"),
-  scheduleFeedbackBanner: document.getElementById("scheduleFeedbackBanner"),
-  saveScheduleBtn: document.getElementById("saveScheduleBtn"),
-  mgmtBackupNowBtn: document.getElementById("mgmtBackupNowBtn"),
-  mgmtRefreshBtn: document.getElementById("mgmtRefreshBtn"),
-  mgmtBackupFeedback: document.getElementById("mgmtBackupFeedback"),
+  // Patients
+  openNewPatientModalBtn: document.getElementById("openNewPatientModalBtn"),
+  patientsTableBody: document.getElementById("patientsTableBody"),
+  patientDetailCard: document.getElementById("patientDetailCard"),
+  detailPatientTitle: document.getElementById("detailPatientTitle"),
+  detailPatientS3Key: document.getElementById("detailPatientS3Key"),
+  detailAddRxBtn: document.getElementById("detailAddRxBtn"),
+  detailUploadRecBtn: document.getElementById("detailUploadRecBtn"),
+  detailAdminEditBtn: document.getElementById("detailAdminEditBtn"),
+  detailAdminDeleteBtn: document.getElementById("detailAdminDeleteBtn"),
+  detailCloseBtn: document.getElementById("detailCloseBtn"),
+  patientDetailFeedback: document.getElementById("patientDetailFeedback"),
+  detailMetaGrid: document.getElementById("detailMetaGrid"),
+  detailRxBody: document.getElementById("detailRxBody"),
+  detailRecordsBody: document.getElementById("detailRecordsBody"),
 
-  // Backup History
-  filterHistoryStatus: document.getElementById("filterHistoryStatus"),
-  historyTableBody: document.getElementById("historyTableBody"),
+  // Patient Modal
+  patientModalBackdrop: document.getElementById("patientModalBackdrop"),
+  patientModalTitle: document.getElementById("patientModalTitle"),
+  closePatientModalBtn: document.getElementById("closePatientModalBtn"),
+  cancelPatientModalBtn: document.getElementById("cancelPatientModalBtn"),
+  patientModalForm: document.getElementById("patientModalForm"),
+  patFullNameInput: document.getElementById("patFullNameInput"),
+  patMobileInput: document.getElementById("patMobileInput"),
+  patAgeInput: document.getElementById("patAgeInput"),
+  patGenderInput: document.getElementById("patGenderInput"),
+  patBloodGroupInput: document.getElementById("patBloodGroupInput"),
+  patDeptInput: document.getElementById("patDeptInput"),
+  patNotesInput: document.getElementById("patNotesInput"),
+  patientModalBanner: document.getElementById("patientModalBanner"),
+  patientModalSubmitBtn: document.getElementById("patientModalSubmitBtn"),
 
-  // Restore Files
-  restoreCandidatesBody: document.getElementById("restoreCandidatesBody"),
-  versionPanelTitle: document.getElementById("versionPanelTitle"),
-  versionPanelSubtitle: document.getElementById("versionPanelSubtitle"),
-  restoreFeedbackBanner: document.getElementById("restoreFeedbackBanner"),
-  versionsTableBody: document.getElementById("versionsTableBody"),
+  // Prescriptions
+  rxEditorTitle: document.getElementById("rxEditorTitle"),
+  rxCancelEditBtn: document.getElementById("rxCancelEditBtn"),
+  rxForm: document.getElementById("rxForm"),
+  rxPatientSelect: document.getElementById("rxPatientSelect"),
+  rxDoctorInput: document.getElementById("rxDoctorInput"),
+  rxDiagnosisInput: document.getElementById("rxDiagnosisInput"),
+  rxFollowUpInput: document.getElementById("rxFollowUpInput"),
+  addMedRowBtn: document.getElementById("addMedRowBtn"),
+  medRowsContainer: document.getElementById("medRowsContainer"),
+  rxInstructionsInput: document.getElementById("rxInstructionsInput"),
+  rxFeedbackBanner: document.getElementById("rxFeedbackBanner"),
+  rxSubmitBtn: document.getElementById("rxSubmitBtn"),
+  filterRxPatient: document.getElementById("filterRxPatient"),
+  prescriptionsTableBody: document.getElementById("prescriptionsTableBody"),
 
-  // Settings
-  diagApiUrl: document.getElementById("diagApiUrl"),
-  diagRegion: document.getElementById("diagRegion"),
-  diagSourceBucket: document.getElementById("diagSourceBucket"),
-  diagSourceVersioning: document.getElementById("diagSourceVersioning"),
-  diagBackupBucket: document.getElementById("diagBackupBucket"),
-  diagBackupVersioning: document.getElementById("diagBackupVersioning"),
-  diagSchedule: document.getElementById("diagSchedule"),
-  diagSnsTopic: document.getElementById("diagSnsTopic"),
-  diagMaxUpload: document.getElementById("diagMaxUpload"),
+  // Print Modal
+  rxPrintBackdrop: document.getElementById("rxPrintBackdrop"),
+  closeRxPrintBtn: document.getElementById("closeRxPrintBtn"),
+  doneRxPrintBtn: document.getElementById("doneRxPrintBtn"),
+  printRxSheetBtn: document.getElementById("printRxSheetBtn"),
+  rxPrintContent: document.getElementById("rxPrintContent"),
+
+  // Medical Records
+  recordUploadForm: document.getElementById("recordUploadForm"),
+  recordPatientSelect: document.getElementById("recordPatientSelect"),
+  recordDepartmentSelect: document.getElementById("recordDepartmentSelect"),
+  recordUploadedByInput: document.getElementById("recordUploadedByInput"),
+  recordNotesInput: document.getElementById("recordNotesInput"),
+  recordDropzone: document.getElementById("recordDropzone"),
+  recordFileInput: document.getElementById("recordFileInput"),
+  selectedRecordBar: document.getElementById("selectedRecordBar"),
+  selectedRecordName: document.getElementById("selectedRecordName"),
+  selectedRecordSizeBadge: document.getElementById("selectedRecordSizeBadge"),
+  removeSelectedRecordBtn: document.getElementById("removeSelectedRecordBtn"),
+  recordValidationBanner: document.getElementById("recordValidationBanner"),
+  recordUploadSubmitBtn: document.getElementById("recordUploadSubmitBtn"),
+  filterRecordsPatient: document.getElementById("filterRecordsPatient"),
+  filterRecordsDept: document.getElementById("filterRecordsDept"),
+  recordsTableBody: document.getElementById("recordsTableBody"),
+
+  // Admin Mount Containers
+  backupViewMount: document.getElementById("backupViewMount"),
+  historyViewMount: document.getElementById("historyViewMount"),
+  restoreViewMount: document.getElementById("restoreViewMount"),
+  settingsViewMount: document.getElementById("settingsViewMount"),
 };
+
+/* ---------- Core Helpers & RBAC ---------- */
+function hasPermission(permission) {
+  if (!permission) return true;
+  const perms = ROLE_PERMISSIONS[state.role];
+  return Boolean(perms && perms.has(permission));
+}
 
 function isApiConfigured() {
   const trimmed = (API_BASE_URL || "").trim();
@@ -175,128 +255,16 @@ function formatTimestamp(iso) {
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
-    second: "2-digit",
   });
 }
 
 function getStatusPillClass(status) {
-  const normalized = String(status || "").toLowerCase();
-  if (normalized === "success" || normalized === "backed up" || normalized === "enabled") {
-    return "pill-success";
-  }
-  if (normalized === "pending") {
-    return "pill-pending";
-  }
-  if (normalized === "failed" || normalized === "error") {
-    return "pill-error";
-  }
-  if (normalized === "restored" || normalized === "retained in backup") {
-    return "pill-info";
-  }
+  const norm = String(status || "").toLowerCase();
+  if (norm === "success" || norm === "backed up" || norm === "enabled") return "pill-success";
+  if (norm === "pending") return "pill-pending";
+  if (norm === "failed" || norm === "error") return "pill-error";
+  if (norm === "restored" || norm === "retained in backup") return "pill-info";
   return "pill-neutral";
-}
-
-function setAwsConnectionState(status, message) {
-  dom.awsStatusPill.dataset.state = status;
-  if (status === "connected") {
-    dom.awsStatusText.textContent = "Connected to AWS";
-    dom.setupNoticeBanner.classList.add("hidden");
-    dom.connectionErrorBanner.classList.add("hidden");
-  } else if (status === "unconfigured") {
-    dom.awsStatusText.textContent = "Setup Required";
-    dom.setupNoticeBanner.classList.remove("hidden");
-    dom.connectionErrorBanner.classList.add("hidden");
-  } else {
-    dom.awsStatusText.textContent = "Connection Error";
-    dom.setupNoticeBanner.classList.add("hidden");
-    dom.connectionErrorMessage.textContent = message || "Unable to reach Amazon API Gateway.";
-    dom.connectionErrorBanner.classList.remove("hidden");
-  }
-}
-
-function addNotification(title, message, level = "info") {
-  state.notifications.unshift({
-    id: `${Date.now()}-${Math.random().toString(16).slice(2, 6)}`,
-    title,
-    message,
-    level,
-    time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
-  });
-  state.notifications = state.notifications.slice(0, 25);
-  renderNotifications();
-}
-
-function renderNotifications() {
-  const count = state.notifications.length;
-  dom.notificationCount.textContent = String(count);
-  dom.notificationCount.classList.toggle("hidden", count === 0);
-
-  if (count === 0) {
-    dom.notificationList.innerHTML =
-      '<li class="notification-empty">No session events recorded yet.</li>';
-    return;
-  }
-
-  dom.notificationList.innerHTML = state.notifications
-    .map(
-      (item) => `
-      <li class="notification-item">
-        <div class="notification-item-title">
-          <span>${escapeHtml(item.title)}</span>
-          <span class="notification-item-time">${escapeHtml(item.time)}</span>
-        </div>
-        <div class="notification-item-msg">${escapeHtml(item.message)}</div>
-      </li>`
-    )
-    .join("");
-}
-
-async function apiRequest(path, options = {}) {
-  const url = `${getApiBase()}${path}`;
-  const response = await fetch(url, {
-    headers: {
-      "Content-Type": "application/json",
-      ...(options.headers || {}),
-    },
-    ...options,
-  });
-
-  const text = await response.text();
-  let data = {};
-  if (text) {
-    try {
-      data = JSON.parse(text);
-    } catch {
-      data = { error: text };
-    }
-  }
-
-  if (!response.ok) {
-    const err = new Error(data.error || `HTTP ${response.status} error from API Gateway`);
-    err.status = response.status;
-    err.payload = data;
-    throw err;
-  }
-  return data;
-}
-
-function switchView(viewName) {
-  if (!VIEW_TITLES[viewName]) return;
-  state.activeView = viewName;
-  dom.pageTitle.textContent = VIEW_TITLES[viewName];
-
-  dom.navItems.forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.view === viewName);
-  });
-  dom.views.forEach((section) => {
-    section.classList.toggle("active", section.id === `view-${viewName}`);
-  });
-
-  closeMobileNav();
-}
-
-function closeMobileNav() {
-  dom.appShell.classList.remove("mobile-nav-open");
 }
 
 function setBanner(el, type, htmlMessage) {
@@ -312,9 +280,7 @@ function hideBanner(el) {
 
 function setButtonLoading(btn, isLoading, loadingLabel) {
   if (isLoading) {
-    if (!btn.dataset.originalHtml) {
-      btn.dataset.originalHtml = btn.innerHTML;
-    }
+    if (!btn.dataset.originalHtml) btn.dataset.originalHtml = btn.innerHTML;
     btn.disabled = true;
     btn.innerHTML = `<span class="spinner" aria-hidden="true"></span><span>${escapeHtml(loadingLabel)}</span>`;
   } else {
@@ -326,8 +292,126 @@ function setButtonLoading(btn, isLoading, loadingLabel) {
   }
 }
 
+function addNotification(title, message) {
+  state.notifications.unshift({
+    title,
+    message,
+    time: new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" }),
+  });
+  state.notifications = state.notifications.slice(0, 25);
+  renderNotifications();
+}
+
+function renderNotifications() {
+  const count = state.notifications.length;
+  dom.notificationCount.textContent = String(count);
+  dom.notificationCount.classList.toggle("hidden", count === 0);
+  if (count === 0) {
+    dom.notificationList.innerHTML = '<li class="notification-empty">No session activity recorded yet.</li>';
+    return;
+  }
+  dom.notificationList.innerHTML = state.notifications
+    .map(
+      (n) => `
+      <li class="notification-item">
+        <div class="notification-item-title">
+          <span>${escapeHtml(n.title)}</span>
+          <span class="notification-item-time">${escapeHtml(n.time)}</span>
+        </div>
+        <div class="notification-item-msg">${escapeHtml(n.message)}</div>
+      </li>`
+    )
+    .join("");
+}
+
+function setAwsConnectionState(status, message = "") {
+  dom.awsStatusPill.dataset.state = status;
+  if (status === "connected") {
+    dom.awsStatusText.textContent = "Connected";
+    dom.setupNoticeBanner.classList.add("hidden");
+    dom.connectionErrorBanner.classList.add("hidden");
+  } else if (status === "unconfigured") {
+    dom.awsStatusText.textContent = "Setup Required";
+    dom.setupNoticeBanner.classList.remove("hidden");
+    dom.connectionErrorBanner.classList.add("hidden");
+  } else {
+    dom.awsStatusText.textContent = "Error";
+    dom.setupNoticeBanner.classList.add("hidden");
+    dom.connectionErrorMessage.textContent = message || "Failed to reach Amazon API Gateway.";
+    dom.connectionErrorBanner.classList.remove("hidden");
+  }
+}
+
+async function apiRequest(path, options = {}) {
+  const response = await fetch(`${getApiBase()}${path}`, {
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+      "X-User-Role": state.role,
+      ...(options.headers || {}),
+    },
+  });
+  const text = await response.text();
+  let data = {};
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { error: text };
+    }
+  }
+  if (!response.ok) {
+    const err = new Error(data.error || `HTTP ${response.status} from API Gateway`);
+    err.status = response.status;
+    throw err;
+  }
+  return data;
+}
+
+/* ---------- Role Switching & Navigation ---------- */
+function applyRoleWorkspace(newRole, { skipRefresh = false } = {}) {
+  state.role = newRole === "admin" ? "admin" : "doctor";
+  const isAdmin = state.role === "admin";
+
+  dom.roleBtnDoctor.classList.toggle("active", !isAdmin);
+  dom.roleBtnAdmin.classList.toggle("active", isAdmin);
+  dom.roleHeaderBadge.dataset.role = state.role;
+  dom.roleHeaderBadge.textContent = isAdmin ? "Hospital Administrator" : "Dr. Clinical Mode";
+  dom.adminNavSection.classList.toggle("hidden", !isAdmin);
+
+  const currentViewPerm = VIEW_CONFIG[state.activeView]?.permission;
+  if (currentViewPerm && !hasPermission(currentViewPerm)) {
+    switchView("overview");
+  }
+
+  renderAllViews();
+  addNotification(
+    "Workspace Role Switched",
+    `Active role changed to ${isAdmin ? "Administrator" : "Doctor"} (X-User-Role: ${state.role}).`
+  );
+
+  if (!skipRefresh && isApiConfigured()) {
+    refreshAllData({ silent: true });
+  }
+}
+
+function switchView(viewName) {
+  const cfg = VIEW_CONFIG[viewName];
+  if (!cfg) return;
+  if (cfg.permission && !hasPermission(cfg.permission)) {
+    addNotification("Access Denied (RBAC)", `View '${cfg.title}' requires Administrator role.`);
+    viewName = "overview";
+  }
+  state.activeView = viewName;
+  dom.pageTitle.textContent = VIEW_CONFIG[viewName].title;
+  dom.navItems.forEach((btn) => btn.classList.toggle("active", btn.dataset.view === viewName));
+  dom.views.forEach((sec) => sec.classList.toggle("active", sec.id === `view-${viewName}`));
+  dom.appShell.classList.remove("mobile-nav-open");
+}
+
 /* ---------- Live Data Loading ---------- */
-async function refreshDashboardData({ silent = false } = {}) {
+async function refreshAllData({ silent = false } = {}) {
   if (!isApiConfigured()) {
     setAwsConnectionState("unconfigured");
     renderAllViews();
@@ -335,391 +419,575 @@ async function refreshDashboardData({ silent = false } = {}) {
   }
 
   try {
-    const payload = await apiRequest("/files", { method: "GET" });
-    state.data = {
-      summary: payload.summary || null,
-      files: Array.isArray(payload.files) ? payload.files : [],
-      retainedBackups: Array.isArray(payload.retainedBackups) ? payload.retainedBackups : [],
-      history: Array.isArray(payload.history) ? payload.history : [],
-      settings: payload.settings || null,
-      awsInfo: payload.awsInfo || null,
-    };
+    const requests = [
+      apiRequest("/patients"),
+      apiRequest("/prescriptions"),
+      apiRequest("/records"),
+    ];
+    if (hasPermission("backup:view")) {
+      requests.push(apiRequest("/backup/status"));
+    }
+
+    const [patRes, rxRes, recRes, bkpRes] = await Promise.all(requests);
+    state.data.patients = Array.isArray(patRes.patients) ? patRes.patients : [];
+    state.data.prescriptions = Array.isArray(rxRes.prescriptions) ? rxRes.prescriptions : [];
+    state.data.records = Array.isArray(recRes.records) ? recRes.records : [];
+    state.data.backupStatus = bkpRes || null;
+
     setAwsConnectionState("connected");
-    syncScheduleFormFromSettings();
     renderAllViews();
     if (!silent) {
       addNotification(
         "AWS Synced",
-        `Loaded ${state.data.summary?.sourceCount ?? 0} source and ${state.data.summary?.backupCount ?? 0} backup object(s).`,
-        "success"
+        `Loaded ${state.data.patients.length} patient(s), ${state.data.prescriptions.length} Rx, and ${state.data.records.length} record(s).`
       );
     }
   } catch (err) {
     setAwsConnectionState("error", err.message);
     renderAllViews();
-    addNotification("AWS Sync Failed", err.message, "error");
+    addNotification("AWS Sync Error", err.message);
   }
 }
 
-function syncScheduleFormFromSettings() {
-  const freq = state.data.settings?.frequency;
-  if (!freq) return;
-  const radio = dom.scheduleForm.querySelector(`input[name="scheduleFrequency"][value="${freq}"]`);
-  if (radio) radio.checked = true;
-  if (state.data.settings?.timeUtc) {
-    dom.scheduleTimeUtc.value = state.data.settings.timeUtc;
-  }
-  updateScheduleTimeFieldVisibility();
-}
-
-function updateScheduleTimeFieldVisibility() {
-  const checked = dom.scheduleForm.querySelector('input[name="scheduleFrequency"]:checked');
-  const freq = checked ? checked.value : "testing_5min";
-  dom.scheduleTimeField.classList.toggle("hidden", freq === "testing_5min");
-}
-
-/* ---------- Render Functions ---------- */
+/* ---------- Render Views ---------- */
 function renderAllViews() {
-  renderDashboard();
-  renderHospitalFiles();
-  renderBackupManagement();
-  renderBackupHistory();
-  renderRestoreCandidates();
-  renderSettingsDiagnostics();
-}
-
-function renderDashboard() {
-  const summary = state.data.summary;
-  const aws = state.data.awsInfo;
-  const configured = isApiConfigured();
-
-  if (!configured || !summary) {
-    dom.kpiTotalFiles.textContent = "0";
-    dom.kpiTotalFilesSub.textContent = configured ? "Loading..." : "Awaiting AWS connection";
-    dom.kpiStorageUsed.textContent = "0 B";
-    dom.kpiStorageUsedSub.textContent = "Source + Backup S3";
-    dom.kpiLastBackup.textContent = "Never";
-    dom.kpiLastBackupSub.textContent = "No completed run yet";
-    dom.kpiNextBackup.textContent = "Unscheduled";
-    dom.kpiNextBackupSub.textContent = "Connect API Gateway first";
-
-    dom.dashboardSystemBadge.className = "status-pill pill-neutral";
-    dom.dashboardSystemBadge.textContent = configured ? "Disconnected" : "Setup Required";
-    dom.dashboardBucketPath.textContent = "input/ \u2192 output/";
-    dom.dashboardSyncSummary.textContent = "0 backed up \u2022 0 pending";
-    dom.dashboardScheduleLabel.textContent = "Every 5 Minutes (Testing)";
-  } else {
-    dom.kpiTotalFiles.textContent = String(summary.totalFiles ?? 0);
-    dom.kpiTotalFilesSub.textContent = `${summary.sourceCount ?? 0} in Source \u2022 ${summary.retainedCount ?? 0} retained`;
-    dom.kpiStorageUsed.textContent = formatBytes(summary.totalStorageBytes ?? 0);
-    dom.kpiStorageUsedSub.textContent = `Source ${formatBytes(summary.sourceStorageBytes ?? 0)} \u2022 Backup ${formatBytes(summary.backupStorageBytes ?? 0)}`;
-    dom.kpiLastBackup.textContent = summary.lastSuccessfulBackup
-      ? formatTimestamp(summary.lastSuccessfulBackup)
-      : "Never";
-    dom.kpiLastBackupSub.textContent = summary.lastSuccessfulBackup
-      ? `${summary.backupCount ?? 0} object(s) in output/`
-      : "Run Backup Now to initialize";
-    dom.kpiNextBackup.textContent = summary.nextScheduledBackup
-      ? formatTimestamp(summary.nextScheduledBackup)
-      : "Active";
-    dom.kpiNextBackupSub.textContent = summary.activeSchedule || "EventBridge schedule";
-
-    const hasPending = (summary.pendingCount ?? 0) > 0;
-    dom.dashboardSystemBadge.className = `status-pill ${hasPending ? "pill-pending" : "pill-success"}`;
-    dom.dashboardSystemBadge.textContent = hasPending ? `${summary.pendingCount} Pending Backup` : "System Active";
-    dom.dashboardBucketPath.textContent = aws
-      ? `s3://${aws.sourceBucket}/${aws.sourcePrefix} \u2192 s3://${aws.backupBucket}/${aws.backupPrefix}`
-      : "input/ \u2192 output/";
-    dom.dashboardSyncSummary.textContent = `${summary.syncedCount ?? 0} backed up \u2022 ${summary.pendingCount ?? 0} pending`;
-    dom.dashboardScheduleLabel.textContent = summary.activeSchedule || "Unconfigured";
-  }
-
-  // Recent Files Table
-  const query = state.searchQuery.trim().toLowerCase();
-  const filteredRecent = state.data.files
-    .filter((f) =>
-      !query ||
-      f.fileName.toLowerCase().includes(query) ||
-      f.department.toLowerCase().includes(query)
-    )
-    .slice(0, 6);
-
-  if (filteredRecent.length === 0) {
-    const emptyMsg = !configured
-      ? "Connect API Gateway to view live Source S3 documents."
-      : "No hospital documents found in Source S3 (input/).";
-    dom.recentFilesTableBody.innerHTML = `<tr><td colspan="5" class="empty-cell">${emptyMsg}</td></tr>`;
-  } else {
-    dom.recentFilesTableBody.innerHTML = filteredRecent
-      .map(
-        (file) => `
-        <tr>
-          <td class="mono">${escapeHtml(file.fileName)}</td>
-          <td>${escapeHtml(file.department)}</td>
-          <td>${escapeHtml(file.fileType)}</td>
-          <td>${escapeHtml(formatTimestamp(file.uploadDate))}</td>
-          <td><span class="status-pill ${getStatusPillClass(file.backupStatus)}">${escapeHtml(file.backupStatus)}</span></td>
-        </tr>`
-      )
-      .join("");
-  }
-
-  // Recent Activity Timeline
-  const recentLogs = state.data.history.slice(0, 6);
-  if (recentLogs.length === 0) {
-    dom.recentActivityTimeline.innerHTML =
-      '<li class="timeline-empty">No backup or restore events recorded yet.</li>';
-  } else {
-    dom.recentActivityTimeline.innerHTML = recentLogs
-      .map(
-        (item) => `
-        <li class="timeline-item">
-          <div class="timeline-main">
-            <strong>${escapeHtml(item.operation || "Backup")} (${escapeHtml(item.triggerType || "Automated")})</strong>
-            <span>${escapeHtml(item.details || `${item.filesCopied ?? 0} file(s) processed`)}</span>
-            <div class="timeline-time">${escapeHtml(formatTimestamp(item.timestamp))}</div>
-          </div>
-          <span class="status-pill ${getStatusPillClass(item.status)}">${escapeHtml(item.status)}</span>
-        </li>`
-      )
-      .join("");
+  populatePatientDropdowns();
+  renderOverview();
+  renderPatientsView();
+  renderPrescriptionsView();
+  renderRecordsView();
+  if (typeof window.renderAdminBackupViews === "function" && hasPermission("backup:view")) {
+    window.renderAdminBackupViews();
   }
 }
 
-function renderHospitalFiles() {
-  const query = state.searchQuery.trim().toLowerCase();
-  const deptFilter = dom.filterDepartment.value;
-  const statusFilter = dom.filterFileStatus.value;
-
-  const filtered = state.data.files.filter((file) => {
-    const matchesSearch =
-      !query ||
-      file.fileName.toLowerCase().includes(query) ||
-      file.department.toLowerCase().includes(query) ||
-      (file.uploadedBy || "").toLowerCase().includes(query);
-    const matchesDept = deptFilter === "all" || file.department === deptFilter;
-    const matchesStatus = statusFilter === "all" || file.backupStatus === statusFilter;
-    return matchesSearch && matchesDept && matchesStatus;
-  });
-
-  if (filtered.length === 0) {
-    const emptyText = isApiConfigured()
-      ? "No matching documents in Source S3 (input/)."
-      : "No documents loaded. Connect API Gateway or test 2 MB upload validation above.";
-    dom.allFilesTableBody.innerHTML = `<tr><td colspan="8" class="empty-cell">${emptyText}</td></tr>`;
-    return;
-  }
-
-  dom.allFilesTableBody.innerHTML = filtered
-    .map(
-      (file) => `
-      <tr>
-        <td class="mono">${escapeHtml(file.fileName)}</td>
-        <td>${escapeHtml(file.department)}</td>
-        <td>${escapeHtml(file.fileType)}</td>
-        <td>${escapeHtml(formatBytes(file.sizeBytes))}</td>
-        <td>${escapeHtml(file.uploadedBy)}</td>
-        <td>${escapeHtml(formatTimestamp(file.uploadDate))}</td>
-        <td><span class="status-pill ${getStatusPillClass(file.backupStatus)}">${escapeHtml(file.backupStatus)}</span></td>
-        <td>
-          ${
-            file.inBackup
-              ? `<button type="button" class="btn btn-secondary btn-sm" data-inspect-versions="${escapeHtml(file.fileName)}">Versions</button>`
-              : '<span class="muted-text">Awaiting backup</span>'
-          }
-        </td>
-      </tr>`
-    )
+function populatePatientDropdowns() {
+  const patients = state.data.patients;
+  const optionHtml = patients
+    .map((p) => `<option value="${escapeHtml(p.patientId)}">${escapeHtml(p.patientId)} — ${escapeHtml(p.fullName)}</option>`)
     .join("");
+
+  const syncSelect = (sel, defaultLabel) => {
+    const prev = sel.value;
+    sel.innerHTML = `<option value="">${escapeHtml(defaultLabel)}</option>${optionHtml}`;
+    if (prev && patients.some((p) => p.patientId === prev)) sel.value = prev;
+  };
+  const syncFilterSelect = (sel) => {
+    const prev = sel.value || "all";
+    sel.innerHTML = `<option value="all">All Patients</option>${optionHtml}`;
+    if (prev === "all" || patients.some((p) => p.patientId === prev)) sel.value = prev;
+  };
+
+  syncSelect(dom.rxPatientSelect, "Select a patient...");
+  syncSelect(dom.recordPatientSelect, "Select a patient...");
+  syncFilterSelect(dom.filterRxPatient);
+  syncFilterSelect(dom.filterRecordsPatient);
 }
 
-function renderBackupManagement() {
-  const aws = state.data.awsInfo;
-  const summary = state.data.summary;
-  const settings = state.data.settings;
+function renderOverview() {
+  const isAdmin = hasPermission("backup:view");
+  dom.overviewDoctorPanel.classList.toggle("hidden", isAdmin);
+  dom.overviewAdminPanel.classList.toggle("hidden", !isAdmin);
 
-  dom.pipeEventBridge.textContent = settings?.scheduleExpression || "rate(5 minutes)";
-  dom.pipeEventBridgeState.textContent = settings?.eventBridgeRuleName
-    ? `${settings.eventBridgeRuleName} (${settings.eventBridgeRuleState || "ENABLED"})`
-    : "Rule state: Not configured";
+  if (!isAdmin) {
+    dom.docKpiPatients.textContent = String(state.data.patients.length);
+    dom.docKpiRx.textContent = String(state.data.prescriptions.length);
+    dom.docKpiRecords.textContent = String(state.data.records.length);
+    dom.docKpiAutoSave.textContent = isApiConfigured() ? "Active (Source S3)" : "Awaiting API";
+    dom.docKpiAutoSaveSub.textContent = isApiConfigured()
+      ? "Writes auto-sync to input/"
+      : "Configure API_BASE_URL";
 
-  dom.pipeSourceBucket.textContent = aws?.sourceBucket || "Unconfigured";
-  dom.pipeSourceStats.textContent = `${summary?.sourceCount ?? 0} objects`;
+    const q = state.searchQuery.trim().toLowerCase();
+    const recentPats = state.data.patients
+      .filter((p) => !q || `${p.patientId} ${p.fullName} ${p.department}`.toLowerCase().includes(q))
+      .slice(0, 5);
+    dom.docRecentPatientsBody.innerHTML = recentPats.length
+      ? recentPats
+          .map(
+            (p) => `
+          <tr>
+            <td class="mono">${escapeHtml(p.patientId)}</td>
+            <td>${escapeHtml(p.fullName)}</td>
+            <td>${escapeHtml(p.department)}</td>
+            <td>${escapeHtml(p.recordsCount ?? 0)} / ${escapeHtml(p.prescriptionsCount ?? 0)}</td>
+          </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="4" class="empty-cell">${isApiConfigured() ? "No patients yet." : "Connect API Gateway to view patients."}</td></tr>`;
 
-  dom.pipeBackupBucket.textContent = aws?.backupBucket || "Unconfigured";
-  dom.pipeBackupStats.textContent = `${summary?.backupCount ?? 0} objects \u2022 Versioning: ${aws?.backupVersioning || "Unknown"}`;
-
-  dom.pipeSnsTopic.textContent = aws?.snsTopicName || "BackupAlerts";
-  dom.pipeSnsStatus.textContent = aws?.snsConfigured ? "SNS Alerts Active" : "SNS Topic Unconfigured";
-}
-
-function renderBackupHistory() {
-  const query = state.searchQuery.trim().toLowerCase();
-  const statusFilter = dom.filterHistoryStatus.value;
-
-  const filtered = state.data.history.filter((entry) => {
-    const matchesStatus = statusFilter === "all" || entry.status === statusFilter;
-    const textBlob = [
-      entry.operation,
-      entry.triggerType,
-      entry.details,
-      entry.snsMessageId,
-      entry.error,
-    ]
-      .filter(Boolean)
-      .join(" ")
-      .toLowerCase();
-    const matchesSearch = !query || textBlob.includes(query);
-    return matchesStatus && matchesSearch;
-  });
-
-  if (filtered.length === 0) {
-    dom.historyTableBody.innerHTML =
-      '<tr><td colspan="8" class="empty-cell">No matching backup or restore history entries.</td></tr>';
-    return;
+    const recentRx = state.data.prescriptions
+      .filter((r) => !q || `${r.prescriptionId} ${r.patientName} ${r.diagnosis}`.toLowerCase().includes(q))
+      .slice(0, 5);
+    dom.docRecentRxBody.innerHTML = recentRx.length
+      ? recentRx
+          .map(
+            (r) => `
+          <tr>
+            <td class="mono">${escapeHtml(r.prescriptionId)}</td>
+            <td>${escapeHtml(r.patientName || r.patientId)}</td>
+            <td>${escapeHtml(r.diagnosis)}</td>
+            <td>${escapeHtml(r.doctorName)}</td>
+          </tr>`
+          )
+          .join("")
+      : `<tr><td colspan="4" class="empty-cell">${isApiConfigured() ? "No prescriptions yet." : "Connect API Gateway to view Rx."}</td></tr>`;
+  } else if (typeof window.renderAdminOverview === "function") {
+    window.renderAdminOverview();
   }
-
-  dom.historyTableBody.innerHTML = filtered
-    .map(
-      (entry) => `
-      <tr>
-        <td class="mono">${escapeHtml(formatTimestamp(entry.timestamp))}</td>
-        <td><strong>${escapeHtml(entry.operation || "Backup")}</strong><br><span class="muted-text">${escapeHtml(entry.triggerType || "Automated")}</span></td>
-        <td>${escapeHtml(entry.filesCopied ?? 0)}</td>
-        <td>${escapeHtml(formatBytes(entry.totalBytes ?? 0))}</td>
-        <td>${escapeHtml(entry.durationMs != null ? `${entry.durationMs} ms` : "—")}</td>
-        <td><span class="status-pill ${getStatusPillClass(entry.status)}">${escapeHtml(entry.status)}</span></td>
-        <td class="mono">${escapeHtml(entry.snsMessageId || "—")}</td>
-        <td>${escapeHtml(entry.error || entry.details || "—")}</td>
-      </tr>`
-    )
-    .join("");
 }
 
-function renderRestoreCandidates() {
-  const query = state.searchQuery.trim().toLowerCase();
-  const backedUpFromSource = state.data.files.filter((f) => f.inBackup);
-  const combined = [
-    ...state.data.retainedBackups.map((item) => ({ ...item, sourceState: "Deleted from Source (Retained)" })),
-    ...backedUpFromSource.map((item) => ({ ...item, sourceState: "Present in Source & Backup" })),
-  ].filter(
-    (item) =>
-      !query ||
-      item.fileName.toLowerCase().includes(query) ||
-      (item.department || "").toLowerCase().includes(query)
+function renderPatientsView() {
+  const q = state.searchQuery.trim().toLowerCase();
+  const filtered = state.data.patients.filter(
+    (p) =>
+      !q ||
+      `${p.patientId} ${p.fullName} ${p.mobileNumber} ${p.department}`.toLowerCase().includes(q)
   );
 
-  if (combined.length === 0) {
-    dom.restoreCandidatesBody.innerHTML =
-      '<tr><td colspan="5" class="empty-cell">No backed-up documents available in Backup S3 (output/).</td></tr>';
+  dom.patientsTableBody.innerHTML = filtered.length
+    ? filtered
+        .map(
+          (p) => `
+        <tr>
+          <td class="mono">${escapeHtml(p.patientId)}</td>
+          <td><strong>${escapeHtml(p.fullName)}</strong></td>
+          <td class="mono">${escapeHtml(p.mobileNumber)}</td>
+          <td>${escapeHtml(p.age || "—")} / ${escapeHtml(p.gender || "—")}</td>
+          <td>${escapeHtml(p.department || "General")}</td>
+          <td>${escapeHtml(p.recordsCount ?? 0)} rec &bull; ${escapeHtml(p.prescriptionsCount ?? 0)} rx</td>
+          <td>
+            <button type="button" class="btn btn-secondary btn-sm" data-open-patient="${escapeHtml(p.patientId)}">Open Profile</button>
+          </td>
+        </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="7" class="empty-cell">${isApiConfigured() ? "No matching patient profiles in Source S3." : "Connect API Gateway to create and view patients."}</td></tr>`;
+
+  renderPatientDetailCard();
+}
+
+function renderPatientDetailCard() {
+  if (!state.selectedPatientId) {
+    dom.patientDetailCard.classList.add("hidden");
+    return;
+  }
+  const patient = state.data.patients.find((p) => p.patientId === state.selectedPatientId);
+  if (!patient) {
+    state.selectedPatientId = null;
+    dom.patientDetailCard.classList.add("hidden");
     return;
   }
 
-  dom.restoreCandidatesBody.innerHTML = combined
-    .map((item) => {
-      const isRetainedOnly = !item.inSource;
-      const badgeClass = isRetainedOnly ? "pill-info" : "pill-success";
-      return `
+  dom.patientDetailCard.classList.remove("hidden");
+  dom.detailPatientTitle.textContent = `${patient.fullName} (${patient.patientId})`;
+  dom.detailPatientS3Key.textContent = patient.s3Key || `input/patients/${patient.patientId}.json`;
+
+  const canManage = hasPermission("patients:manage");
+  dom.detailAdminEditBtn.classList.toggle("hidden", !canManage);
+  dom.detailAdminDeleteBtn.classList.toggle("hidden", !canManage);
+
+  dom.detailMetaGrid.innerHTML = `
+    <div class="meta-item"><span class="meta-label">Mobile</span><span class="meta-value mono">${escapeHtml(patient.mobileNumber)}</span></div>
+    <div class="meta-item"><span class="meta-label">Age / Gender</span><span class="meta-value">${escapeHtml(patient.age || "—")} / ${escapeHtml(patient.gender || "—")}</span></div>
+    <div class="meta-item"><span class="meta-label">Blood Group</span><span class="meta-value">${escapeHtml(patient.bloodGroup || "Unknown")}</span></div>
+    <div class="meta-item"><span class="meta-label">Department</span><span class="meta-value">${escapeHtml(patient.department || "General")}</span></div>
+    <div class="meta-item" style="grid-column:1/-1;"><span class="meta-label">Clinical Notes</span><span class="meta-value">${escapeHtml(patient.notes || "No clinical notes recorded.")}</span></div>
+  `;
+
+  const patRx = state.data.prescriptions.filter((r) => r.patientId === patient.patientId);
+  dom.detailRxBody.innerHTML = patRx.length
+    ? patRx
+        .map(
+          (rx) => `
+        <tr>
+          <td class="mono">${escapeHtml(rx.prescriptionId)}</td>
+          <td>${escapeHtml(rx.diagnosis)}</td>
+          <td>${escapeHtml(rx.doctorName)}</td>
+          <td><button type="button" class="btn btn-ghost btn-sm" data-edit-rx="${escapeHtml(rx.prescriptionId)}">Edit</button></td>
+        </tr>`
+        )
+        .join("")
+    : '<tr><td colspan="4" class="empty-cell">No prescriptions yet.</td></tr>';
+
+  const patRecs = state.data.records.filter((r) => r.patientId === patient.patientId);
+  dom.detailRecordsBody.innerHTML = patRecs.length
+    ? patRecs
+        .map(
+          (rec) => `
+        <tr>
+          <td class="mono">${escapeHtml(rec.fileName)}</td>
+          <td>${escapeHtml(rec.department)}</td>
+          <td>${escapeHtml(formatBytes(rec.sizeBytes))}</td>
+        </tr>`
+        )
+        .join("")
+    : '<tr><td colspan="3" class="empty-cell">No medical records uploaded yet.</td></tr>';
+}
+
+function renderPrescriptionsView() {
+  const q = state.searchQuery.trim().toLowerCase();
+  const patFilter = dom.filterRxPatient.value || "all";
+  const filtered = state.data.prescriptions.filter((rx) => {
+    const matchesPat = patFilter === "all" || rx.patientId === patFilter;
+    const matchesSearch =
+      !q ||
+      `${rx.prescriptionId} ${rx.patientId} ${rx.patientName} ${rx.doctorName} ${rx.diagnosis}`
+        .toLowerCase()
+        .includes(q);
+    return matchesPat && matchesSearch;
+  });
+
+  dom.prescriptionsTableBody.innerHTML = filtered.length
+    ? filtered
+        .map(
+          (rx) => `
+        <tr>
+          <td class="mono">${escapeHtml(rx.prescriptionId)}</td>
+          <td>${escapeHtml(rx.patientName || rx.patientId)} <span class="muted-text mono">(${escapeHtml(rx.patientId)})</span></td>
+          <td>${escapeHtml(rx.doctorName)}</td>
+          <td>${escapeHtml(rx.diagnosis)}</td>
+          <td>${escapeHtml((rx.medications || []).map((m) => m.name).join(", ") || "—")}</td>
+          <td>${escapeHtml(formatTimestamp(rx.updatedAt || rx.createdAt))}</td>
+          <td>
+            <div class="card-actions-row">
+              <button type="button" class="btn btn-secondary btn-sm" data-edit-rx="${escapeHtml(rx.prescriptionId)}">Edit</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-print-rx="${escapeHtml(rx.prescriptionId)}">Print</button>
+            </div>
+          </td>
+        </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="7" class="empty-cell">${isApiConfigured() ? "No matching prescriptions found." : "Connect API Gateway to save and view prescriptions."}</td></tr>`;
+}
+
+function renderRecordsView() {
+  const q = state.searchQuery.trim().toLowerCase();
+  const patFilter = dom.filterRecordsPatient.value || "all";
+  const deptFilter = dom.filterRecordsDept.value || "all";
+
+  const filtered = state.data.records.filter((rec) => {
+    const matchesPat = patFilter === "all" || rec.patientId === patFilter;
+    const matchesDept = deptFilter === "all" || rec.department === deptFilter;
+    const matchesSearch =
+      !q || `${rec.fileName} ${rec.patientId} ${rec.department} ${rec.s3Key}`.toLowerCase().includes(q);
+    return matchesPat && matchesDept && matchesSearch;
+  });
+
+  dom.recordsTableBody.innerHTML = filtered.length
+    ? filtered
+        .map(
+          (rec) => `
+        <tr>
+          <td class="mono">${escapeHtml(rec.fileName)}</td>
+          <td class="mono">${escapeHtml(rec.patientId)}</td>
+          <td>${escapeHtml(rec.department)}</td>
+          <td>${escapeHtml(rec.fileType)}</td>
+          <td>${escapeHtml(formatBytes(rec.sizeBytes))}</td>
+          <td>${escapeHtml(formatTimestamp(rec.uploadedAt))}</td>
+          <td class="mono">${escapeHtml(rec.s3Key)}</td>
+        </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="7" class="empty-cell">${isApiConfigured() ? "No matching medical records found." : "Connect API Gateway or test 2 MB file validation above."}</td></tr>`;
+}
+
+/* ---------- Patient Modal (Create & Admin Edit/Delete) ---------- */
+function openPatientModal(patientToEdit = null) {
+  hideBanner(dom.patientModalBanner);
+  if (patientToEdit) {
+    state.editingPatientId = patientToEdit.patientId;
+    dom.patientModalTitle.textContent = `Edit Patient (${patientToEdit.patientId})`;
+    dom.patFullNameInput.value = patientToEdit.fullName || "";
+    dom.patMobileInput.value = patientToEdit.mobileNumber || "";
+    dom.patAgeInput.value = patientToEdit.age || "";
+    dom.patGenderInput.value = patientToEdit.gender || "Unspecified";
+    dom.patBloodGroupInput.value = patientToEdit.bloodGroup || "Unknown";
+    dom.patDeptInput.value = patientToEdit.department || "General Medicine";
+    dom.patNotesInput.value = patientToEdit.notes || "";
+    dom.patientModalSubmitBtn.textContent = "Update Patient in Source S3";
+  } else {
+    state.editingPatientId = null;
+    dom.patientModalTitle.textContent = "New Patient Profile";
+    dom.patientModalForm.reset();
+    dom.patientModalSubmitBtn.textContent = "Save Patient to Source S3";
+  }
+  dom.patientModalBackdrop.classList.remove("hidden");
+}
+
+function closePatientModal() {
+  dom.patientModalBackdrop.classList.add("hidden");
+  state.editingPatientId = null;
+}
+
+async function handlePatientModalSubmit(event) {
+  event.preventDefault();
+  if (state.busy.patientSave) return;
+
+  const fullName = dom.patFullNameInput.value.trim();
+  const mobileNumber = dom.patMobileInput.value.trim();
+  if (!fullName || !mobileNumber) {
+    setBanner(dom.patientModalBanner, "error", "Full Name and Mobile Number are required.");
+    return;
+  }
+
+  if (!isApiConfigured()) {
+    setBanner(
+      dom.patientModalBanner,
+      "warning",
+      "Configure <code>API_BASE_URL</code> in <code>frontend/app.js</code> (line 8) to save patients to Source S3."
+    );
+    return;
+  }
+
+  const payload = {
+    fullName,
+    mobileNumber,
+    age: dom.patAgeInput.value.trim(),
+    gender: dom.patGenderInput.value,
+    bloodGroup: dom.patBloodGroupInput.value,
+    department: dom.patDeptInput.value,
+    notes: dom.patNotesInput.value.trim(),
+  };
+
+  state.busy.patientSave = true;
+  setButtonLoading(dom.patientModalSubmitBtn, true, "Saving to S3...");
+  try {
+    const isEdit = Boolean(state.editingPatientId);
+    const res = await apiRequest(
+      isEdit ? `/patients/${encodeURIComponent(state.editingPatientId)}` : "/patients",
+      { method: isEdit ? "PUT" : "POST", body: JSON.stringify(payload) }
+    );
+    addNotification(isEdit ? "Patient Updated" : "Patient Created", res.message);
+    state.selectedPatientId = res.patient?.patientId || state.selectedPatientId;
+    closePatientModal();
+    await refreshAllData({ silent: true });
+  } catch (err) {
+    setBanner(dom.patientModalBanner, "error", escapeHtml(err.message));
+    addNotification("Patient Save Blocked", err.message);
+  } finally {
+    state.busy.patientSave = false;
+    setButtonLoading(dom.patientModalSubmitBtn, false);
+  }
+}
+
+async function handleDeletePatient() {
+  if (!state.selectedPatientId || !hasPermission("patients:manage")) return;
+  if (!isApiConfigured()) return;
+
+  setButtonLoading(dom.detailAdminDeleteBtn, true, "Deleting...");
+  try {
+    const res = await apiRequest(`/patients/${encodeURIComponent(state.selectedPatientId)}`, {
+      method: "DELETE",
+    });
+    addNotification("Patient Deleted (Source S3)", res.message);
+    state.selectedPatientId = null;
+    await refreshAllData({ silent: true });
+  } catch (err) {
+    setBanner(dom.patientDetailFeedback, "error", escapeHtml(err.message));
+    addNotification("Delete Failed", err.message);
+  } finally {
+    setButtonLoading(dom.detailAdminDeleteBtn, false);
+  }
+}
+
+/* ---------- Prescription Dynamic Medications & CRUD ---------- */
+function createMedRow(med = {}) {
+  const row = document.createElement("div");
+  row.className = "med-row";
+  row.innerHTML = `
+    <input type="text" class="med-name" placeholder="Medication (e.g., Paracetamol 500mg)" value="${escapeHtml(med.name || "")}" required>
+    <input type="text" class="med-dosage" placeholder="Dosage (e.g., 1 tab)" value="${escapeHtml(med.dosage || "")}">
+    <input type="text" class="med-freq" placeholder="Frequency (e.g., Twice daily)" value="${escapeHtml(med.frequency || "")}">
+    <input type="text" class="med-dur" placeholder="Duration (e.g., 5 days)" value="${escapeHtml(med.duration || "")}">
+    <button type="button" class="btn btn-ghost btn-sm remove-med-btn" aria-label="Remove medication">&times;</button>
+  `;
+  row.querySelector(".remove-med-btn").addEventListener("click", () => {
+    if (dom.medRowsContainer.children.length > 1) row.remove();
+  });
+  return row;
+}
+
+function resetRxEditor() {
+  state.editingRxId = null;
+  dom.rxEditorTitle.textContent = "Create Prescription";
+  dom.rxCancelEditBtn.classList.add("hidden");
+  dom.rxSubmitBtn.textContent = "Save Prescription to Source S3";
+  dom.rxPatientSelect.disabled = false;
+  dom.rxDiagnosisInput.value = "";
+  dom.rxFollowUpInput.value = "";
+  dom.rxInstructionsInput.value = "";
+  dom.medRowsContainer.innerHTML = "";
+  dom.medRowsContainer.appendChild(createMedRow());
+}
+
+function loadRxIntoEditor(rxId) {
+  const rx = state.data.prescriptions.find((item) => item.prescriptionId === rxId);
+  if (!rx) return;
+  state.editingRxId = rx.prescriptionId;
+  dom.rxEditorTitle.textContent = `Edit Prescription (${rx.prescriptionId})`;
+  dom.rxCancelEditBtn.classList.remove("hidden");
+  dom.rxSubmitBtn.textContent = `Update ${rx.prescriptionId} in Source S3`;
+  dom.rxPatientSelect.value = rx.patientId;
+  dom.rxPatientSelect.disabled = true;
+  dom.rxDoctorInput.value = rx.doctorName || "Dr. Meera Iyer";
+  dom.rxDiagnosisInput.value = rx.diagnosis || "";
+  dom.rxFollowUpInput.value = rx.followUpDate || "";
+  dom.rxInstructionsInput.value = rx.instructions || "";
+  dom.medRowsContainer.innerHTML = "";
+  const meds = Array.isArray(rx.medications) && rx.medications.length ? rx.medications : [{}];
+  meds.forEach((m) => dom.medRowsContainer.appendChild(createMedRow(m)));
+  hideBanner(dom.rxFeedbackBanner);
+  switchView("prescriptions");
+}
+
+async function handleRxSubmit(event) {
+  event.preventDefault();
+  if (state.busy.rxSave) return;
+
+  const patientId = dom.rxPatientSelect.value;
+  const doctorName = dom.rxDoctorInput.value.trim();
+  const diagnosis = dom.rxDiagnosisInput.value.trim();
+  const medications = Array.from(dom.medRowsContainer.querySelectorAll(".med-row"))
+    .map((row) => ({
+      name: row.querySelector(".med-name").value.trim(),
+      dosage: row.querySelector(".med-dosage").value.trim(),
+      frequency: row.querySelector(".med-freq").value.trim(),
+      duration: row.querySelector(".med-dur").value.trim(),
+    }))
+    .filter((m) => m.name);
+
+  if (!patientId || !doctorName || !diagnosis || medications.length === 0) {
+    setBanner(dom.rxFeedbackBanner, "error", "Select a patient and provide Doctor Name, Diagnosis, and at least one Medication.");
+    return;
+  }
+
+  if (!isApiConfigured()) {
+    setBanner(dom.rxFeedbackBanner, "warning", "Configure <code>API_BASE_URL</code> in <code>frontend/app.js</code> (line 8) to save prescriptions to Source S3.");
+    return;
+  }
+
+  const payload = {
+    patientId,
+    doctorName,
+    diagnosis,
+    medications,
+    instructions: dom.rxInstructionsInput.value.trim(),
+    followUpDate: dom.rxFollowUpInput.value,
+  };
+
+  state.busy.rxSave = true;
+  setButtonLoading(dom.rxSubmitBtn, true, "Auto-Saving to S3...");
+  try {
+    const isEdit = Boolean(state.editingRxId);
+    const res = await apiRequest(
+      isEdit ? `/prescriptions/${encodeURIComponent(state.editingRxId)}` : "/prescriptions",
+      { method: isEdit ? "PUT" : "POST", body: JSON.stringify(payload) }
+    );
+    setBanner(dom.rxFeedbackBanner, "success", escapeHtml(res.message));
+    addNotification(isEdit ? "Prescription Updated" : "Prescription Auto-Saved", res.message);
+    resetRxEditor();
+    await refreshAllData({ silent: true });
+  } catch (err) {
+    setBanner(dom.rxFeedbackBanner, "error", escapeHtml(err.message));
+    addNotification("Prescription Error", err.message);
+  } finally {
+    state.busy.rxSave = false;
+    setButtonLoading(dom.rxSubmitBtn, false);
+  }
+}
+
+function openRxPrintModal(rxId) {
+  const rx = state.data.prescriptions.find((item) => item.prescriptionId === rxId);
+  if (!rx) return;
+  const medsRows = (rx.medications || [])
+    .map(
+      (m, i) => `
       <tr>
-        <td class="mono">${escapeHtml(item.fileName)}</td>
-        <td>${escapeHtml(item.department || "General")}</td>
-        <td>${escapeHtml(formatBytes(item.sizeBytes))}</td>
-        <td><span class="status-pill ${badgeClass}">${escapeHtml(item.sourceState)}</span></td>
-        <td>
-          <button type="button" class="btn btn-secondary btn-sm" data-load-versions="${escapeHtml(item.fileName)}">View Versions</button>
-        </td>
-      </tr>`;
-    })
+        <td>${i + 1}</td>
+        <td><strong>${escapeHtml(m.name)}</strong></td>
+        <td>${escapeHtml(m.dosage || "—")}</td>
+        <td>${escapeHtml(m.frequency || "—")}</td>
+        <td>${escapeHtml(m.duration || "—")}</td>
+      </tr>`
+    )
     .join("");
+  dom.rxPrintContent.innerHTML = `
+    <div class="print-sheet">
+      <div class="print-sheet-header">
+        <div>
+          <strong style="font-size:18px;color:#0F2942;">MediVault Hospital</strong>
+          <div class="muted-text">Internal Clinical Prescription Record</div>
+        </div>
+        <div class="mono" style="text-align:right;">
+          <div>${escapeHtml(rx.prescriptionId)}</div>
+          <div>${escapeHtml(formatTimestamp(rx.updatedAt || rx.createdAt))}</div>
+        </div>
+      </div>
+      <p><strong>Patient:</strong> ${escapeHtml(rx.patientName || rx.patientId)} (<span class="mono">${escapeHtml(rx.patientId)}</span>)</p>
+      <p><strong>Doctor:</strong> ${escapeHtml(rx.doctorName)} &nbsp;|&nbsp; <strong>Diagnosis:</strong> ${escapeHtml(rx.diagnosis)}</p>
+      <table class="data-table" style="margin:12px 0;">
+        <thead><tr><th>#</th><th>Medication</th><th>Dosage</th><th>Frequency</th><th>Duration</th></tr></thead>
+        <tbody>${medsRows}</tbody>
+      </table>
+      <p><strong>Instructions:</strong> ${escapeHtml(rx.instructions || "Standard clinical follow-up.")}</p>
+      <p><strong>Follow-up Date:</strong> ${escapeHtml(rx.followUpDate || "As advised")}</p>
+    </div>
+  `;
+  dom.rxPrintBackdrop.classList.remove("hidden");
 }
 
-function renderSettingsDiagnostics() {
-  const aws = state.data.awsInfo;
-  const settings = state.data.settings;
-
-  dom.diagApiUrl.textContent = isApiConfigured() ? getApiBase() : "Unconfigured placeholder (update frontend/app.js)";
-  dom.diagRegion.textContent = aws?.region || "—";
-  dom.diagSourceBucket.textContent = aws ? `${aws.sourceBucket} (${aws.sourcePrefix})` : "—";
-  dom.diagSourceVersioning.innerHTML = aws
-    ? `<span class="status-pill ${getStatusPillClass(aws.sourceVersioning)}">${escapeHtml(aws.sourceVersioning)}</span>`
-    : "—";
-  dom.diagBackupBucket.textContent = aws ? `${aws.backupBucket} (${aws.backupPrefix})` : "—";
-  dom.diagBackupVersioning.innerHTML = aws
-    ? `<span class="status-pill ${getStatusPillClass(aws.backupVersioning)}">${escapeHtml(aws.backupVersioning)}</span>`
-    : "—";
-  dom.diagSchedule.textContent = settings
-    ? `${settings.label || "Active"} (${settings.scheduleExpression || "N/A"})`
-    : "—";
-  dom.diagSnsTopic.textContent = aws?.snsTopicName || "—";
-  dom.diagMaxUpload.textContent = `${formatBytes(aws?.maxFileSizeBytes || MAX_FILE_SIZE_BYTES)} (${(aws?.maxFileSizeBytes || MAX_FILE_SIZE_BYTES).toLocaleString()} bytes)`;
-}
-
-/* ---------- File Upload & Negative Testing ---------- */
-function validateSelectedFile(file) {
-  if (!file) {
-    return { valid: false, message: "" };
-  }
-
+/* ---------- Medical Record Validation (> 2 MB Negative Testing) ---------- */
+function validateMedicalFile(file) {
+  if (!file) return { valid: false, message: "" };
   if (file.size === 0) {
-    return {
-      valid: false,
-      oversize: false,
-      message: "Empty files (0 bytes) cannot be uploaded. Please choose a valid hospital document.",
-    };
+    return { valid: false, oversize: false, message: "Empty files (0 bytes) cannot be uploaded." };
   }
-
   if (file.size > MAX_FILE_SIZE_BYTES) {
-    return {
-      valid: false,
-      oversize: true,
-      message: OVERSIZE_ERROR_MESSAGE,
-    };
+    return { valid: false, oversize: true, message: OVERSIZE_ERROR_MESSAGE };
   }
-
-  const dotIdx = file.name.lastIndexOf(".");
-  const ext = dotIdx >= 0 ? file.name.slice(dotIdx).toLowerCase() : "";
+  const dot = file.name.lastIndexOf(".");
+  const ext = dot >= 0 ? file.name.slice(dot).toLowerCase() : "";
   if (!ALLOWED_EXTENSIONS.includes(ext)) {
     return {
       valid: false,
       oversize: false,
-      message: `Unsupported file type '${ext || "none"}'. Allowed formats: ${ALLOWED_EXTENSIONS.join(", ")}.`,
+      message: `Unsupported file type '${ext || "none"}'. Allowed: ${ALLOWED_EXTENSIONS.join(", ")}.`,
     };
   }
-
   return { valid: true, oversize: false, message: "" };
 }
 
-function handleFileSelection(file) {
+function handleRecordFileSelected(file) {
   if (!file) {
-    clearSelectedFile();
+    clearSelectedRecordFile();
     return;
   }
+  state.selectedRecordFile = file;
+  const check = validateMedicalFile(file);
+  state.selectedRecordValid = check.valid;
 
-  state.selectedFile = file;
-  const check = validateSelectedFile(file);
-  state.selectedFileValid = check.valid;
-
-  dom.selectedFileName.textContent = file.name;
-  dom.selectedFileSizeBadge.textContent = `${formatBytes(file.size)} / 2.00 MB`;
-  dom.selectedFileSizeBadge.classList.toggle("oversize", Boolean(check.oversize));
-  dom.selectedFileBar.classList.remove("hidden");
+  dom.selectedRecordName.textContent = file.name;
+  dom.selectedRecordSizeBadge.textContent = `${formatBytes(file.size)} / 2.00 MB`;
+  dom.selectedRecordSizeBadge.classList.toggle("oversize", Boolean(check.oversize));
+  dom.selectedRecordBar.classList.remove("hidden");
 
   if (!check.valid) {
-    setBanner(dom.uploadValidationBanner, "error", escapeHtml(check.message));
-    dom.uploadSubmitBtn.disabled = true;
-    addNotification("Upload Validation Blocked", `${file.name}: ${check.message}`, "error");
+    setBanner(dom.recordValidationBanner, "error", escapeHtml(check.message));
+    dom.recordUploadSubmitBtn.disabled = true;
+    addNotification("Upload Blocked (Validation)", `${file.name}: ${check.message}`);
   } else {
-    hideBanner(dom.uploadValidationBanner);
-    dom.uploadSubmitBtn.disabled = false;
+    hideBanner(dom.recordValidationBanner);
+    dom.recordUploadSubmitBtn.disabled = false;
   }
 }
 
-function clearSelectedFile() {
-  state.selectedFile = null;
-  state.selectedFileValid = false;
-  dom.fileInput.value = "";
-  dom.selectedFileBar.classList.add("hidden");
-  dom.uploadSubmitBtn.disabled = true;
+function clearSelectedRecordFile() {
+  state.selectedRecordFile = null;
+  state.selectedRecordValid = false;
+  dom.recordFileInput.value = "";
+  dom.selectedRecordBar.classList.add("hidden");
+  dom.recordUploadSubmitBtn.disabled = true;
 }
 
 function readFileAsBase64(file) {
@@ -727,258 +995,96 @@ function readFileAsBase64(file) {
     const reader = new FileReader();
     reader.onload = () => {
       const result = String(reader.result || "");
-      const base64 = result.includes(",") ? result.split(",", 2)[1] : result;
-      resolve(base64);
+      resolve(result.includes(",") ? result.split(",", 2)[1] : result);
     };
     reader.onerror = () => reject(new Error("Failed to read file in browser."));
     reader.readAsDataURL(file);
   });
 }
 
-async function handleUploadSubmit(event) {
+async function handleRecordUploadSubmit(event) {
   event.preventDefault();
-  if (state.isBusyUpload) return;
+  if (state.busy.upload) return;
 
-  if (!state.selectedFile) {
-    setBanner(dom.uploadValidationBanner, "error", "Please select a hospital document first.");
+  if (!state.selectedRecordFile) {
+    setBanner(dom.recordValidationBanner, "error", "Please select a medical record file.");
+    return;
+  }
+  const check = validateMedicalFile(state.selectedRecordFile);
+  if (!check.valid) {
+    setBanner(dom.recordValidationBanner, "error", escapeHtml(check.message));
+    dom.recordUploadSubmitBtn.disabled = true;
     return;
   }
 
-  const check = validateSelectedFile(state.selectedFile);
-  if (!check.valid) {
-    setBanner(dom.uploadValidationBanner, "error", escapeHtml(check.message));
-    dom.uploadSubmitBtn.disabled = true;
+  const patientId = dom.recordPatientSelect.value;
+  if (!patientId) {
+    setBanner(dom.recordValidationBanner, "error", "Please select a Patient Profile for this medical record.");
     return;
   }
 
   if (!isApiConfigured()) {
     setBanner(
-      dom.uploadValidationBanner,
+      dom.recordValidationBanner,
       "warning",
-      "AWS API Gateway URL is not configured in <code>frontend/app.js</code>. Configure <code>API_BASE_URL</code> to upload directly to Source S3."
+      "Configure <code>API_BASE_URL</code> in <code>frontend/app.js</code> (line 8) to upload to Source S3."
     );
     return;
   }
 
-  state.isBusyUpload = true;
-  dom.uploadSubmitBtn.disabled = true;
-  dom.uploadSubmitBtn.innerHTML = '<span class="spinner" aria-hidden="true"></span><span>Uploading to Source S3...</span>';
-
+  state.busy.upload = true;
+  setButtonLoading(dom.recordUploadSubmitBtn, true, "Uploading to Source S3...");
   try {
-    const base64Content = await readFileAsBase64(state.selectedFile);
-    const res = await apiRequest("/upload", {
+    const base64 = await readFileAsBase64(state.selectedRecordFile);
+    const res = await apiRequest("/records/upload", {
       method: "POST",
       body: JSON.stringify({
-        fileName: state.selectedFile.name,
-        department: dom.uploadDepartment.value,
-        uploadedBy: dom.uploadedByInput.value.trim() || "Hospital Administrator",
-        notes: dom.uploadNotesInput.value.trim(),
-        contentType: state.selectedFile.type || "application/octet-stream",
-        fileContent: base64Content,
+        patientId,
+        department: dom.recordDepartmentSelect.value,
+        uploadedBy: dom.recordUploadedByInput.value.trim() || "Attending Physician",
+        notes: dom.recordNotesInput.value.trim(),
+        fileName: state.selectedRecordFile.name,
+        contentType: state.selectedRecordFile.type || "application/octet-stream",
+        fileContent: base64,
       }),
     });
-
-    const snsText = res.snsMessageId ? ` | SNS ID: <code>${escapeHtml(res.snsMessageId)}</code>` : "";
-    setBanner(
-      dom.uploadValidationBanner,
-      "success",
-      `<strong>Upload Complete:</strong> Stored at <code>${escapeHtml(res.key)}</code> (Version: <code>${escapeHtml(res.versionId || "N/A")}</code>)${snsText}. Queued for backup.`
-    );
-    addNotification("Document Uploaded", `${res.fileName} stored in Source S3 (${res.key}).`, "success");
-    clearSelectedFile();
-    dom.uploadNotesInput.value = "";
-    await refreshDashboardData({ silent: true });
+    setBanner(dom.recordValidationBanner, "success", escapeHtml(res.message));
+    addNotification("Medical Record Uploaded", res.message);
+    clearSelectedRecordFile();
+    dom.recordNotesInput.value = "";
+    await refreshAllData({ silent: true });
   } catch (err) {
-    setBanner(dom.uploadValidationBanner, "error", escapeHtml(err.message));
-    addNotification("Upload Rejected", err.message, "error");
+    setBanner(dom.recordValidationBanner, "error", escapeHtml(err.message));
+    addNotification("Upload Rejected", err.message);
   } finally {
-    state.isBusyUpload = false;
-    dom.uploadSubmitBtn.textContent = "Upload to Source S3";
-    dom.uploadSubmitBtn.disabled = !state.selectedFileValid;
-  }
-}
-
-/* ---------- Manual Backup & Schedule ---------- */
-async function triggerManualBackup(sourceFeedbackEl, triggerButton) {
-  if (state.isBusyBackup) return;
-
-  if (!isApiConfigured()) {
-    if (sourceFeedbackEl === dom.dashboardBackupFeedback) {
-      sourceFeedbackEl.className = "inline-feedback error";
-      sourceFeedbackEl.textContent = "Configure API_BASE_URL in frontend/app.js first.";
-      sourceFeedbackEl.classList.remove("hidden");
-    } else {
-      setBanner(sourceFeedbackEl, "warning", "Configure <code>API_BASE_URL</code> in <code>frontend/app.js</code> first.");
-    }
-    return;
-  }
-
-  state.isBusyBackup = true;
-  setButtonLoading(triggerButton, true, "Running Backup...");
-
-  try {
-    const res = await apiRequest("/backup", { method: "POST", body: "{}" });
-    const summaryMsg = `Backup complete: ${res.filesCopied ?? 0} file(s) copied (${formatBytes(res.totalBytesCopied ?? 0)}) in ${res.durationMs ?? 0} ms.${res.snsMessageId ? ` SNS MessageId: ${res.snsMessageId}` : ""}`;
-
-    if (sourceFeedbackEl === dom.dashboardBackupFeedback) {
-      sourceFeedbackEl.className = "inline-feedback success";
-      sourceFeedbackEl.textContent = summaryMsg;
-      sourceFeedbackEl.classList.remove("hidden");
-    } else {
-      setBanner(sourceFeedbackEl, "success", escapeHtml(summaryMsg));
-    }
-
-    addNotification("Backup Completed", summaryMsg, "success");
-    await refreshDashboardData({ silent: true });
-  } catch (err) {
-    if (sourceFeedbackEl === dom.dashboardBackupFeedback) {
-      sourceFeedbackEl.className = "inline-feedback error";
-      sourceFeedbackEl.textContent = err.message;
-      sourceFeedbackEl.classList.remove("hidden");
-    } else {
-      setBanner(sourceFeedbackEl, "error", escapeHtml(err.message));
-    }
-    addNotification("Backup Failed", err.message, "error");
-    await refreshDashboardData({ silent: true });
-  } finally {
-    state.isBusyBackup = false;
-    setButtonLoading(triggerButton, false);
-  }
-}
-
-async function handleScheduleSubmit(event) {
-  event.preventDefault();
-  if (!isApiConfigured()) {
-    setBanner(
-      dom.scheduleFeedbackBanner,
-      "warning",
-      "Configure <code>API_BASE_URL</code> in <code>frontend/app.js</code> before saving schedule to AWS."
-    );
-    return;
-  }
-
-  const checked = dom.scheduleForm.querySelector('input[name="scheduleFrequency"]:checked');
-  const frequency = checked ? checked.value : "testing_5min";
-  const timeUtc = frequency !== "testing_5min" && dom.scheduleTimeUtc.value ? dom.scheduleTimeUtc.value : undefined;
-
-  setButtonLoading(dom.saveScheduleBtn, true, "Saving...");
-  try {
-    const res = await apiRequest("/schedule", {
-      method: "POST",
-      body: JSON.stringify({ frequency, timeUtc }),
-    });
-    const bannerType = res.warning ? "warning" : "success";
-    const msg = res.warning ? `${res.message} ${res.warning}` : res.message;
-    setBanner(dom.scheduleFeedbackBanner, bannerType, escapeHtml(msg));
-    addNotification("Backup Schedule Updated", res.message, bannerType);
-    await refreshDashboardData({ silent: true });
-  } catch (err) {
-    setBanner(dom.scheduleFeedbackBanner, "error", escapeHtml(err.message));
-    addNotification("Schedule Update Failed", err.message, "error");
-  } finally {
-    setButtonLoading(dom.saveScheduleBtn, false);
-  }
-}
-
-/* ---------- Version Inspection & Disaster Recovery Restore ---------- */
-async function loadVersionsForFile(fileName) {
-  if (!isApiConfigured()) {
-    setBanner(dom.restoreFeedbackBanner, "warning", "Connect API Gateway first to load S3 versions.");
-    return;
-  }
-
-  state.selectedRestoreKey = fileName;
-  dom.versionPanelTitle.textContent = `Versions: ${fileName}`;
-  dom.versionPanelSubtitle.textContent = "Querying Amazon S3 Object Versions in Backup S3...";
-  dom.versionsTableBody.innerHTML = '<tr><td colspan="5" class="empty-cell">Loading versions from S3...</td></tr>';
-  hideBanner(dom.restoreFeedbackBanner);
-
-  try {
-    const res = await apiRequest(`/versions?key=${encodeURIComponent(fileName)}`, { method: "GET" });
-    const versions = Array.isArray(res.versions) ? res.versions : [];
-    dom.versionPanelSubtitle.textContent = `${versions.length} version(s) found at s3://${res.bucket}/${res.backupKey}`;
-
-    if (versions.length === 0) {
-      dom.versionsTableBody.innerHTML =
-        '<tr><td colspan="5" class="empty-cell">No S3 versions found for this object.</td></tr>';
-      return;
-    }
-
-    dom.versionsTableBody.innerHTML = versions
-      .map(
-        (ver) => `
-        <tr>
-          <td class="mono">${escapeHtml(ver.versionId || "null")}</td>
-          <td>${escapeHtml(formatTimestamp(ver.lastModified))}</td>
-          <td>${escapeHtml(formatBytes(ver.sizeBytes))}</td>
-          <td>${ver.isLatest ? '<span class="status-pill pill-success">Latest</span>' : '<span class="status-pill pill-neutral">Previous</span>'}</td>
-          <td>
-            <button
-              type="button"
-              class="btn btn-primary btn-sm"
-              data-restore-file="${escapeHtml(res.fileName)}"
-              data-restore-version="${escapeHtml(ver.versionId || "latest")}"
-            >
-              Restore Selected Version
-            </button>
-          </td>
-        </tr>`
-      )
-      .join("");
-  } catch (err) {
-    dom.versionPanelSubtitle.textContent = "Unable to inspect S3 versions.";
-    dom.versionsTableBody.innerHTML = `<tr><td colspan="5" class="empty-cell">${escapeHtml(err.message)}</td></tr>`;
-    setBanner(dom.restoreFeedbackBanner, "error", escapeHtml(err.message));
-  }
-}
-
-async function restoreFileVersion(fileName, versionId, buttonEl) {
-  setButtonLoading(buttonEl, true, "Restoring...");
-  try {
-    const res = await apiRequest("/restore", {
-      method: "POST",
-      body: JSON.stringify({ fileName, versionId }),
-    });
-
-    const msg = `Restored <code>${escapeHtml(res.fileName)}</code> (Backup Version: <code>${escapeHtml(res.restoredFromVersionId)}</code>) into Source S3 <code>${escapeHtml(res.sourceKey)}</code>.${res.snsMessageId ? ` SNS Alert ID: <code>${escapeHtml(res.snsMessageId)}</code>` : ""}`;
-    setBanner(dom.restoreFeedbackBanner, "success", msg);
-    addNotification("File Restored", `${res.fileName} restored to Source S3 (${res.sourceKey}).`, "success");
-    await refreshDashboardData({ silent: true });
-    await loadVersionsForFile(fileName);
-  } catch (err) {
-    setBanner(dom.restoreFeedbackBanner, "error", escapeHtml(err.message));
-    addNotification("Restore Failed", err.message, "error");
-    setButtonLoading(buttonEl, false);
+    state.busy.upload = false;
+    setButtonLoading(dom.recordUploadSubmitBtn, false);
+    dom.recordUploadSubmitBtn.disabled = !state.selectedRecordValid;
   }
 }
 
 /* ---------- Event Wiring ---------- */
-function bindEvents() {
-  dom.navItems.forEach((btn) => {
-    btn.addEventListener("click", () => switchView(btn.dataset.view));
+function bindCoreEvents() {
+  dom.navItems.forEach((btn) => btn.addEventListener("click", () => switchView(btn.dataset.view)));
+  dom.brandHomeLink.addEventListener("click", (e) => {
+    e.preventDefault();
+    switchView("overview");
   });
-
   document.querySelectorAll("[data-jump]").forEach((btn) => {
     btn.addEventListener("click", () => switchView(btn.dataset.jump));
   });
 
-  dom.sidebarCollapseBtn.addEventListener("click", () => {
-    dom.appShell.classList.toggle("sidebar-collapsed");
-  });
+  dom.roleBtnDoctor.addEventListener("click", () => applyRoleWorkspace("doctor"));
+  dom.roleBtnAdmin.addEventListener("click", () => applyRoleWorkspace("admin"));
 
-  dom.mobileMenuBtn.addEventListener("click", () => {
-    dom.appShell.classList.add("mobile-nav-open");
-  });
-
-  dom.sidebarCloseBtn.addEventListener("click", closeMobileNav);
-  dom.sidebarBackdrop.addEventListener("click", closeMobileNav);
+  dom.sidebarCollapseBtn.addEventListener("click", () => dom.appShell.classList.toggle("sidebar-collapsed"));
+  dom.mobileMenuBtn.addEventListener("click", () => dom.appShell.classList.add("mobile-nav-open"));
+  dom.sidebarCloseBtn.addEventListener("click", () => dom.appShell.classList.remove("mobile-nav-open"));
+  dom.sidebarBackdrop.addEventListener("click", () => dom.appShell.classList.remove("mobile-nav-open"));
 
   dom.globalSearchInput.addEventListener("input", (e) => {
     state.searchQuery = e.target.value;
-    renderDashboard();
-    renderHospitalFiles();
-    renderBackupHistory();
-    renderRestoreCandidates();
+    renderAllViews();
   });
 
   dom.notificationToggleBtn.addEventListener("click", (e) => {
@@ -986,12 +1092,10 @@ function bindEvents() {
     const isHidden = dom.notificationDrawer.classList.toggle("hidden");
     dom.notificationToggleBtn.setAttribute("aria-expanded", String(!isHidden));
   });
-
   dom.clearNotificationsBtn.addEventListener("click", () => {
     state.notifications = [];
     renderNotifications();
   });
-
   document.addEventListener("click", (e) => {
     if (!dom.notificationDrawer.contains(e.target) && !dom.notificationToggleBtn.contains(e.target)) {
       dom.notificationDrawer.classList.add("hidden");
@@ -999,80 +1103,101 @@ function bindEvents() {
     }
   });
 
-  dom.retryConnectionBtn.addEventListener("click", () => refreshDashboardData());
-  dom.dashboardRefreshBtn.addEventListener("click", () => refreshDashboardData());
-  dom.mgmtRefreshBtn.addEventListener("click", () => refreshDashboardData());
+  dom.retryConnectionBtn.addEventListener("click", () => refreshAllData());
+  dom.quickNewPatientBtn.addEventListener("click", () => openPatientModal());
+  dom.quickWriteRxBtn.addEventListener("click", () => switchView("prescriptions"));
+  dom.quickUploadRecBtn.addEventListener("click", () => switchView("records"));
 
-  dom.dashboardBackupNowBtn.addEventListener("click", () =>
-    triggerManualBackup(dom.dashboardBackupFeedback, dom.dashboardBackupNowBtn)
-  );
-  dom.mgmtBackupNowBtn.addEventListener("click", () =>
-    triggerManualBackup(dom.mgmtBackupFeedback, dom.mgmtBackupNowBtn)
-  );
+  // Patients
+  dom.openNewPatientModalBtn.addEventListener("click", () => openPatientModal());
+  dom.closePatientModalBtn.addEventListener("click", closePatientModal);
+  dom.cancelPatientModalBtn.addEventListener("click", closePatientModal);
+  dom.patientModalForm.addEventListener("submit", handlePatientModalSubmit);
+  dom.patientsTableBody.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-open-patient]");
+    if (!btn) return;
+    state.selectedPatientId = btn.dataset.openPatient;
+    hideBanner(dom.patientDetailFeedback);
+    renderPatientDetailCard();
+  });
+  dom.detailCloseBtn.addEventListener("click", () => {
+    state.selectedPatientId = null;
+    renderPatientDetailCard();
+  });
+  dom.detailAddRxBtn.addEventListener("click", () => {
+    if (state.selectedPatientId) dom.rxPatientSelect.value = state.selectedPatientId;
+    switchView("prescriptions");
+  });
+  dom.detailUploadRecBtn.addEventListener("click", () => {
+    if (state.selectedPatientId) dom.recordPatientSelect.value = state.selectedPatientId;
+    switchView("records");
+  });
+  dom.detailAdminEditBtn.addEventListener("click", () => {
+    const pat = state.data.patients.find((p) => p.patientId === state.selectedPatientId);
+    if (pat) openPatientModal(pat);
+  });
+  dom.detailAdminDeleteBtn.addEventListener("click", handleDeletePatient);
 
-  // Dropzone & File Input
-  dom.fileDropzone.addEventListener("click", () => dom.fileInput.click());
-  dom.fileDropzone.addEventListener("keydown", (e) => {
+  // Prescriptions
+  dom.addMedRowBtn.addEventListener("click", () => dom.medRowsContainer.appendChild(createMedRow()));
+  dom.rxCancelEditBtn.addEventListener("click", resetRxEditor);
+  dom.rxForm.addEventListener("submit", handleRxSubmit);
+  dom.filterRxPatient.addEventListener("change", renderPrescriptionsView);
+  dom.prescriptionsTableBody.addEventListener("click", (e) => {
+    const editBtn = e.target.closest("[data-edit-rx]");
+    if (editBtn) return loadRxIntoEditor(editBtn.dataset.editRx);
+    const printBtn = e.target.closest("[data-print-rx]");
+    if (printBtn) return openRxPrintModal(printBtn.dataset.printRx);
+  });
+  dom.detailRxBody.addEventListener("click", (e) => {
+    const editBtn = e.target.closest("[data-edit-rx]");
+    if (editBtn) loadRxIntoEditor(editBtn.dataset.editRx);
+  });
+  dom.closeRxPrintBtn.addEventListener("click", () => dom.rxPrintBackdrop.classList.add("hidden"));
+  dom.doneRxPrintBtn.addEventListener("click", () => dom.rxPrintBackdrop.classList.add("hidden"));
+  dom.printRxSheetBtn.addEventListener("click", () => window.print());
+
+  // Medical Records Upload & Negative Testing
+  dom.recordDropzone.addEventListener("click", () => dom.recordFileInput.click());
+  dom.recordDropzone.addEventListener("keydown", (e) => {
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
-      dom.fileInput.click();
+      dom.recordFileInput.click();
     }
   });
-  dom.fileDropzone.addEventListener("dragover", (e) => {
+  dom.recordDropzone.addEventListener("dragover", (e) => {
     e.preventDefault();
-    dom.fileDropzone.classList.add("drag-over");
+    dom.recordDropzone.classList.add("drag-over");
   });
-  dom.fileDropzone.addEventListener("dragleave", () => {
-    dom.fileDropzone.classList.remove("drag-over");
-  });
-  dom.fileDropzone.addEventListener("drop", (e) => {
+  dom.recordDropzone.addEventListener("dragleave", () => dom.recordDropzone.classList.remove("drag-over"));
+  dom.recordDropzone.addEventListener("drop", (e) => {
     e.preventDefault();
-    dom.fileDropzone.classList.remove("drag-over");
+    dom.recordDropzone.classList.remove("drag-over");
     const file = e.dataTransfer?.files?.[0];
-    if (file) handleFileSelection(file);
+    if (file) handleRecordFileSelected(file);
   });
-  dom.fileInput.addEventListener("change", (e) => {
+  dom.recordFileInput.addEventListener("change", (e) => {
     const file = e.target.files?.[0];
-    if (file) handleFileSelection(file);
+    if (file) handleRecordFileSelected(file);
   });
-  dom.removeSelectedFileBtn.addEventListener("click", () => {
-    clearSelectedFile();
-    hideBanner(dom.uploadValidationBanner);
+  dom.removeSelectedRecordBtn.addEventListener("click", () => {
+    clearSelectedRecordFile();
+    hideBanner(dom.recordValidationBanner);
   });
-  dom.uploadForm.addEventListener("submit", handleUploadSubmit);
-
-  dom.filterDepartment.addEventListener("change", renderHospitalFiles);
-  dom.filterFileStatus.addEventListener("change", renderHospitalFiles);
-  dom.filterHistoryStatus.addEventListener("change", renderBackupHistory);
-
-  dom.allFilesTableBody.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-inspect-versions]");
-    if (!btn) return;
-    switchView("restore");
-    loadVersionsForFile(btn.dataset.inspectVersions);
-  });
-
-  dom.restoreCandidatesBody.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-load-versions]");
-    if (!btn) return;
-    loadVersionsForFile(btn.dataset.loadVersions);
-  });
-
-  dom.versionsTableBody.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-restore-file]");
-    if (!btn) return;
-    restoreFileVersion(btn.dataset.restoreFile, btn.dataset.restoreVersion, btn);
-  });
-
-  dom.scheduleForm.addEventListener("change", updateScheduleTimeFieldVisibility);
-  dom.scheduleForm.addEventListener("submit", handleScheduleSubmit);
+  dom.recordUploadForm.addEventListener("submit", handleRecordUploadSubmit);
+  dom.filterRecordsPatient.addEventListener("change", renderRecordsView);
+  dom.filterRecordsDept.addEventListener("change", renderRecordsView);
 }
 
 function init() {
-  bindEvents();
-  updateScheduleTimeFieldVisibility();
+  resetRxEditor();
+  bindCoreEvents();
+  if (typeof window.initAdminBackupViews === "function") {
+    window.initAdminBackupViews();
+  }
+  applyRoleWorkspace("doctor", { skipRefresh: true });
   renderNotifications();
-  refreshDashboardData({ silent: true });
+  refreshAllData({ silent: true });
 }
 
 document.addEventListener("DOMContentLoaded", init);
