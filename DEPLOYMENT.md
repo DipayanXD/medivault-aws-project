@@ -2,7 +2,7 @@
 
 This guide walks through deploying **MediVault – Internal Hospital Management, Backup & Recovery System** cleanly in the **AWS Management Console** (zero CLI or Terraform required) using 100% real AWS serverless services.
 
-> **Important:** Select **one AWS Region** (such as `ap-south-1` Mumbai or `us-east-1` N. Virginia) and create every AWS resource in that same region. Keep your **12-digit AWS Account ID** handy.
+> **Important:** Deploy all AWS resources in **`eu-north-1` (Europe — Stockholm)** to match your existing S3 buckets (`medivault-source-148`, `medivault-backup`, `medivault-web`). Keep your **12-digit AWS Account ID** handy.
 
 ---
 
@@ -13,7 +13,7 @@ S3 bucket names must be globally unique across AWS (include your initials or rol
 ### 1A. Source S3 Bucket (Private + Versioning Enabled)
 1. Open **AWS Console &rarr; Amazon S3 &rarr; Create bucket**.
 2. **Bucket name:** `medivault-source-148`
-3. **AWS Region:** Choose your region.
+3. **AWS Region:** `Europe (Stockholm) eu-north-1`
 4. **Block Public Access settings:** Keep **Block *all* public access** checked (**ON**).
 5. **Bucket Versioning:** Select **Enable**.
 6. Click **Create bucket**.
@@ -21,7 +21,7 @@ S3 bucket names must be globally unique across AWS (include your initials or rol
 ### 1B. Backup S3 Bucket (Private + Versioning Enabled)
 1. Click **Create bucket**.
 2. **Bucket name:** `medivault-backup`
-3. **AWS Region:** Same region as Step 1A.
+3. **AWS Region:** `Europe (Stockholm) eu-north-1` (same region as Step 1A).
 4. **Block Public Access settings:** Keep **Block *all* public access** checked (**ON**).
 5. **Bucket Versioning:** Select **Enable**.
 6. Click **Create bucket**.
@@ -29,14 +29,14 @@ S3 bucket names must be globally unique across AWS (include your initials or rol
 ### 1C. Frontend Static Hosting Bucket (Public Read Only)
 1. Click **Create bucket**.
 2. **Bucket name:** `medivault-web`
-3. **AWS Region:** Same region as Step 1A.
+3. **AWS Region:** `Europe (Stockholm) eu-north-1` (same region as Step 1A).
 4. **Block Public Access settings:** **Uncheck** *Block all public access* and check the acknowledgement box (strictly for the static website hosting bucket; Source and Backup buckets remain private).
 5. Click **Create bucket**.
 6. Open `medivault-web` &rarr; **Properties &rarr; Static website hosting &rarr; Edit**:
    - **Static website hosting:** `Enable`
    - **Hosting type:** `Host a static website`
    - **Index document:** `index.html`
-   - Save and copy the **Bucket website endpoint** URL (e.g., `http://medivault-web.s3-website.ap-south-1.amazonaws.com`).
+   - Save and copy the **Bucket website endpoint** URL (e.g., `http://medivault-web.s3-website.eu-north-1.amazonaws.com`).
 7. Open **Permissions &rarr; Bucket policy &rarr; Edit**, paste `aws/s3-frontend-policy.json` (already configured for `arn:aws:s3:::medivault-web/*`), and click **Save changes**.
 
 ---
@@ -58,8 +58,7 @@ S3 bucket names must be globally unique across AWS (include your initials or rol
 ## Step 3 — Create Least-Privilege IAM Policy & Role
 
 1. Open **AWS Console &rarr; IAM &rarr; Policies &rarr; Create policy &rarr; JSON**.
-2. Paste `aws/iam-policy.json` (the 3 S3 bucket ARNs are already populated with `medivault-source-148` and `medivault-backup`) and replace:
-   - `YOUR-AWS-REGION` &rarr; e.g., `ap-south-1`
+2. Paste `aws/iam-policy.json` (already populated with your S3 buckets `medivault-source-148` / `medivault-backup` and region `eu-north-1`) and replace:
    - `YOUR-AWS-ACCOUNT-ID` &rarr; your 12-digit AWS Account ID
    *(Note: `s3:DeleteObject` is scoped strictly to the Source bucket so Backup S3 remains protected against deletion.)*
 3. Name the policy `MediVaultLeastPrivilegePolicy` and click **Create policy**.
@@ -145,7 +144,7 @@ S3 bucket names must be globally unique across AWS (include your initials or rol
    - **Access-Control-Allow-Methods:** `GET`, `POST`, `PUT`, `DELETE`, `OPTIONS`
    - **Access-Control-Allow-Headers:** `Content-Type`, `Accept`, `X-User-Role`
    - Click **Save**.
-5. Copy the API **Invoke URL** from **Stages** (e.g., `https://abc123xyz.execute-api.ap-south-1.amazonaws.com`).
+5. Copy the API **Invoke URL** from **Stages** (e.g., `https://abc123xyz.execute-api.eu-north-1.amazonaws.com`).
 
 ---
 
@@ -167,7 +166,7 @@ S3 bucket names must be globally unique across AWS (include your initials or rol
 1. Open `frontend/app.js`.
 2. Update **line 8** with your API Gateway **Invoke URL** (no trailing slash):
    ```javascript
-   const API_BASE_URL = "https://abc123xyz.execute-api.ap-south-1.amazonaws.com";
+   const API_BASE_URL = "https://abc123xyz.execute-api.eu-north-1.amazonaws.com";
    ```
 3. Upload `frontend/index.html`, `frontend/styles.css`, and `frontend/app.js` directly to the **root** of `medivault-web`.
 4. Open your S3 **Bucket website endpoint** URL and verify the topbar AWS pill turns green (**Connected**).

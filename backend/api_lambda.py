@@ -1075,7 +1075,7 @@ def _handle_backup_status(
     last_success_ts = last_success.get("timestamp") if last_success else None
     next_backup_iso = _compute_next_backup_iso(live_schedule_expr, last_success_ts)
 
-    region = os.environ.get("AWS_REGION") or boto3.session.Session().region_name or "unknown"
+    region = os.environ.get("AWS_REGION") or boto3.session.Session().region_name or "eu-north-1"
     topic_name = sns_topic_arn.split(":")[-1] if sns_topic_arn else ""
 
     return _response(
