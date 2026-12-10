@@ -15,7 +15,7 @@
       ]
     },
     {
-      "Sid": "MediVaultS3ObjectPermissions",
+      "Sid": "MediVaultS3ObjectReadWritePermissions",
       "Effect": "Allow",
       "Action": [
         "s3:GetObject",
@@ -26,6 +26,14 @@
         "arn:aws:s3:::YOUR-SOURCE-BUCKET-NAME/*",
         "arn:aws:s3:::YOUR-BACKUP-BUCKET-NAME/*"
       ]
+    },
+    {
+      "Sid": "MediVaultSourceBucketAdminDelete",
+      "Effect": "Allow",
+      "Action": [
+        "s3:DeleteObject"
+      ],
+      "Resource": "arn:aws:s3:::YOUR-SOURCE-BUCKET-NAME/*"
     },
     {
       "Sid": "MediVaultSnsPublishAlerts",

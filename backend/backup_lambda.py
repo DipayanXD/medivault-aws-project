@@ -1,11 +1,12 @@
 """MediVault AutomatedBackupFunction (AWS Lambda, Python 3.12).
 
-Replicates hospital documents from the private Source S3 bucket (`input/`)
-to the private Backup S3 bucket (`output/`), maintains the latest 50 runs
-in `metadata/backup-history.json`, and publishes real Amazon SNS reports.
+Replicates ALL hospital data under Source S3 (`input/` — patients/, prescriptions/,
+and records/) into the isolated, versioned Backup S3 bucket (`output/`), maintains
+the latest 50 runs in `metadata/backup-history.json`, and sends Amazon SNS reports.
 
-Supports both Amazon EventBridge scheduled invocations and manual triggers
-via Amazon API Gateway (`POST /backup`).
+Supports both:
+  1. Amazon EventBridge scheduled invocations (`Scheduled`)
+  2. Amazon API Gateway `POST /backup` (`Manual`, strictly requiring X-User-Role: admin)
 """
 
 from __future__ import annotations
@@ -26,6 +27,7 @@ logger = logging.getLogger("AutomatedBackupFunction")
 logger.setLevel(logging.INFO)
 
 MAX_HISTORY_ENTRIES = 50
+ADMIN_FORBIDDEN_MSG = "Access denied: Administrator authorization is required for this operation."
 
 
 def _utc_now() -> datetime:
@@ -33,8 +35,7 @@ def _utc_now() -> datetime:
 
 
 def _utc_iso(dt: datetime | None = None) -> str:
-    target = dt or _utc_now()
-    return target.astimezone(timezone.utc).isoformat()
+    return (dt or _utc_now()).astimezone(timezone.utc).isoformat()
 
 
 def _normalize_prefix(raw: str | None, default: str) -> str:
@@ -49,8 +50,8 @@ def _cors_headers() -> dict[str, str]:
     return {
         "Content-Type": "application/json",
         "Access-Control-Allow-Origin": allowed_origin,
-        "Access-Control-Allow-Headers": "Content-Type,Authorization,X-Requested-With",
-        "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+        "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type,Accept,X-User-Role",
     }
 
 
@@ -74,12 +75,31 @@ def _extract_http_method(event: dict[str, Any]) -> str | None:
     return None
 
 
+def _extract_user_role(event: dict[str, Any]) -> str:
+    headers = event.get("headers") or {}
+    for key, val in headers.items():
+        if str(key).lower() == "x-user-role":
+            cleaned = str(val or "").strip().lower()
+            return cleaned or "doctor"
+    return "doctor"
+
+
 def _detect_trigger_type(event: dict[str, Any], is_http: bool) -> str:
     if is_http:
         return "Manual"
     if isinstance(event, dict) and event.get("triggerType") in ("Manual", "Scheduled"):
         return str(event["triggerType"])
     return "Scheduled"
+
+
+def _categorize_key(relative_key: str) -> str:
+    if relative_key.startswith("patients/"):
+        return "Patient Profile"
+    if relative_key.startswith("prescriptions/"):
+        return "Prescription"
+    if relative_key.startswith("records/"):
+        return "Medical Record"
+    return "Hospital File"
 
 
 def _load_history(s3_client: Any, bucket: str, history_key: str) -> list[dict[str, Any]]:
@@ -94,7 +114,7 @@ def _load_history(s3_client: Any, bucket: str, history_key: str) -> list[dict[st
         if code in ("NoSuchKey", "404", "NotFound"):
             return []
         logger.warning("Unable to read existing backup history: %s", exc)
-    except Exception as exc:  # pragma: no cover - defensive recovery for malformed JSON
+    except Exception as exc:
         logger.warning("Corrupt backup history JSON ignored: %s", exc)
     return []
 
@@ -106,12 +126,11 @@ def _append_history(
     entry: dict[str, Any],
 ) -> None:
     history = _load_history(s3_client, bucket, history_key)
-    updated = [entry] + history
-    trimmed = updated[:MAX_HISTORY_ENTRIES]
+    updated = ([entry] + history)[:MAX_HISTORY_ENTRIES]
     s3_client.put_object(
         Bucket=bucket,
         Key=history_key,
-        Body=json.dumps(trimmed, indent=2, default=str).encode("utf-8"),
+        Body=json.dumps(updated, indent=2, default=str).encode("utf-8"),
         ContentType="application/json",
     )
 
@@ -123,7 +142,7 @@ def _publish_sns(
     message: str,
 ) -> tuple[str | None, str | None]:
     if not topic_arn:
-        logger.info("SNS_TOPIC_ARN not set; skipping email notification.")
+        logger.info("SNS_TOPIC_ARN not set; skipping SNS notification.")
         return None, "SNS_TOPIC_ARN is not configured."
     try:
         response = sns_client.publish(
@@ -157,29 +176,30 @@ def _build_success_message(
     duration_ms: int,
 ) -> str:
     lines = [
-        "MediVault — Hospital Data Backup & Recovery System",
-        "==================================================",
+        "MediVault — Internal Hospital Data Backup & Recovery System",
+        "===========================================================",
         "Status        : Success",
         f"Timestamp     : {timestamp_iso}",
         f"Trigger Type  : {trigger_type}",
         f"Source        : s3://{source_bucket}/{source_prefix}",
-        f"Destination   : s3://{backup_bucket}/{backup_prefix}",
+        f"Backup Bucket : s3://{backup_bucket}/{backup_prefix}",
         f"Files Copied  : {len(copied_files)}",
         f"Total Size    : {_format_bytes(total_bytes)} ({total_bytes} bytes)",
         f"Duration      : {duration_ms} ms",
         "",
-        "Copied Documents:",
+        "Replicated Hospital Objects:",
     ]
     if copied_files:
         for idx, item in enumerate(copied_files, start=1):
             ver = item.get("versionId") or "N/A"
             lines.append(
-                f"  {idx}. {item['fileName']} ({_format_bytes(item['sizeBytes'])}, VersionId: {ver})"
+                f"  {idx}. [{item['category']}] {item['relativeKey']} "
+                f"({_format_bytes(item['sizeBytes'])}, VersionId: {ver})"
             )
     else:
-        lines.append("  (No source documents present under input/ during this run.)")
+        lines.append("  (No objects currently stored under input/.)")
     lines.append("")
-    lines.append("All backed-up documents remain versioned and protected in Backup S3.")
+    lines.append("All replicated data remains versioned and protected in Backup S3.")
     return "\n".join(lines)
 
 
@@ -192,8 +212,8 @@ def _build_failure_message(
 ) -> str:
     return "\n".join(
         [
-            "MediVault — Hospital Data Backup & Recovery System",
-            "==================================================",
+            "MediVault — Internal Hospital Data Backup & Recovery System",
+            "===========================================================",
             "Status        : FAILED",
             f"Timestamp     : {timestamp_iso}",
             f"Trigger Type  : {trigger_type}",
@@ -216,6 +236,11 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
     if is_http and http_method != "POST":
         return _http_response(405, {"error": f"Method {http_method} not allowed on /backup."})
+
+    if is_http:
+        user_role = _extract_user_role(event)
+        if user_role != "admin":
+            return _http_response(403, {"error": ADMIN_FORBIDDEN_MSG})
 
     started_monotonic = time.monotonic()
     run_timestamp = _utc_iso()
@@ -249,11 +274,11 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
                 if source_key == source_prefix or source_key.endswith("/"):
                     continue
 
-                relative_name = source_key[len(source_prefix):].lstrip("/")
-                if not relative_name:
+                relative_key = source_key[len(source_prefix):].lstrip("/")
+                if not relative_key:
                     continue
 
-                dest_key = f"{backup_prefix}{relative_name}"
+                dest_key = f"{backup_prefix}{relative_key}"
                 copy_res = s3_client.copy_object(
                     Bucket=backup_bucket,
                     Key=dest_key,
@@ -268,7 +293,8 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
                 copied_files.append(
                     {
-                        "fileName": relative_name,
+                        "relativeKey": relative_key,
+                        "category": _categorize_key(relative_key),
                         "sourceKey": source_key,
                         "backupKey": dest_key,
                         "sizeBytes": size_bytes,
@@ -310,7 +336,8 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             "durationMs": duration_ms,
             "copiedFiles": [
                 {
-                    "fileName": item["fileName"],
+                    "relativeKey": item["relativeKey"],
+                    "category": item["category"],
                     "sizeBytes": item["sizeBytes"],
                     "versionId": item.get("versionId"),
                 }
@@ -319,7 +346,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             "snsMessageId": sns_message_id,
             "error": None,
             "details": (
-                f"Backed up {len(copied_files)} file(s) from "
+                f"Backed up {len(copied_files)} object(s) from "
                 f"s3://{source_bucket}/{source_prefix} to s3://{backup_bucket}/{backup_prefix}"
             ),
         }

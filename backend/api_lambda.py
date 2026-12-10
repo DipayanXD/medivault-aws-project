@@ -1,11 +1,22 @@
 """MediVaultApiFunction (AWS Lambda, Python 3.12).
 
-REST API handler behind Amazon API Gateway (HTTP API) for MediVault:
-  - POST /upload    : Validates extension and <= 2 MB cap, stores in Source S3, sends SNS alert.
-  - GET  /files     : Aggregates live Source & Backup S3 status, retained backups, history, and settings.
-  - GET  /versions  : Lists real Amazon S3 Version IDs for a backed-up document.
-  - POST /restore   : Restores a chosen S3 version from Backup S3 back into Source S3 + SNS alert.
-  - POST /schedule  : Saves backup schedule to S3 metadata and updates Amazon EventBridge rule.
+Internal Hospital Management, Backup & Recovery API behind Amazon API Gateway (HTTP API).
+Enforces extensible RBAC permissions via `ROLE_PERMISSIONS` and the `X-User-Role` header.
+
+Routes:
+  - GET    /patients                     (patients:view)
+  - POST   /patients                     (patients:create)
+  - PUT    /patients/{patientId}         (patients:manage — Admin)
+  - DELETE /patients/{patientId}         (patients:manage — Admin)
+  - GET    /prescriptions                (prescriptions:view)
+  - POST   /prescriptions                (prescriptions:write)
+  - PUT    /prescriptions/{rxId}         (prescriptions:write)
+  - GET    /records                      (records:view)
+  - POST   /records/upload               (records:upload, strict <= 2 MB)
+  - GET    /backup/status                (backup:view — Admin)
+  - GET    /versions                     (backup:manage — Admin)
+  - POST   /restore                      (backup:manage — Admin)
+  - POST   /schedule                     (backup:manage — Admin)
 """
 
 from __future__ import annotations
@@ -22,6 +33,7 @@ import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import unquote
 
 import boto3
 from botocore.exceptions import ClientError
@@ -29,31 +41,56 @@ from botocore.exceptions import ClientError
 logger = logging.getLogger("MediVaultApiFunction")
 logger.setLevel(logging.INFO)
 
-ALLOWED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".txt", ".docx", ".xlsx", ".csv"}
+ALLOWED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".txt", ".docx", ".xlsx"}
 DEFAULT_MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024  # 2,097,152 bytes (strictly 2 MB)
 MAX_HISTORY_ENTRIES = 50
-MAX_HEAD_OBJECT_CALLS = 100
+MAX_CONCURRENT_S3_READS = 100
 
 OVERSIZE_ERROR_MESSAGE = (
     "The file size is too large; it cannot be uploaded. "
     "Please reduce your file size to under 2 MB."
 )
+ADMIN_FORBIDDEN_MSG = "Access denied: Administrator authorization is required for this operation."
+
+# Extensible RBAC permission registry (plug Cognito / JWT roles here in Future Scope)
+ROLE_PERMISSIONS: dict[str, set[str]] = {
+    "doctor": {
+        "patients:view",
+        "patients:create",
+        "records:view",
+        "records:upload",
+        "prescriptions:view",
+        "prescriptions:write",
+    },
+    "admin": {
+        "patients:view",
+        "patients:create",
+        "patients:manage",
+        "records:view",
+        "records:upload",
+        "prescriptions:view",
+        "prescriptions:write",
+        "backup:view",
+        "backup:manage",
+        "system:settings",
+    },
+    # Future Scope role templates:
+    # "receptionist": {"patients:view", "patients:create"},
+    # "lab_tech": {"patients:view", "records:view", "records:upload"},
+}
 
 SCHEDULE_DEFAULTS = {
     "testing_5min": {
         "expression": "rate(5 minutes)",
         "label": "Every 5 Minutes (Testing)",
-        "intervalSeconds": 300,
     },
     "daily": {
         "expression": "rate(1 day)",
         "label": "Daily",
-        "intervalSeconds": 86400,
     },
     "weekly": {
         "expression": "rate(7 days)",
         "label": "Weekly",
-        "intervalSeconds": 604800,
     },
 }
 
@@ -78,8 +115,8 @@ def _cors_headers() -> dict[str, str]:
     return {
         "Content-Type": "application/json",
         "Access-Control-Allow-Origin": allowed_origin,
-        "Access-Control-Allow-Headers": "Content-Type,Authorization,X-Requested-With",
-        "Access-Control-Allow-Methods": "GET,POST,OPTIONS",
+        "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
+        "Access-Control-Allow-Headers": "Content-Type,Accept,X-User-Role",
     }
 
 
@@ -95,12 +132,8 @@ def _extract_method_and_path(event: dict[str, Any]) -> tuple[str, str]:
     req_ctx = event.get("requestContext") or {}
     http_ctx = req_ctx.get("http") or {}
 
-    method = str(
-        http_ctx.get("method") or event.get("httpMethod") or "GET"
-    ).upper()
-    raw_path = str(
-        http_ctx.get("path") or event.get("rawPath") or event.get("path") or "/"
-    )
+    method = str(http_ctx.get("method") or event.get("httpMethod") or "GET").upper()
+    raw_path = str(http_ctx.get("path") or event.get("rawPath") or event.get("path") or "/")
 
     stage = req_ctx.get("stage")
     if stage and stage != "$default" and raw_path.startswith(f"/{stage}"):
@@ -108,6 +141,24 @@ def _extract_method_and_path(event: dict[str, Any]) -> tuple[str, str]:
 
     normalized = "/" + raw_path.strip("/") if raw_path.strip("/") else "/"
     return method, normalized
+
+
+def _extract_user_role(event: dict[str, Any]) -> str:
+    headers = event.get("headers") or {}
+    for key, val in headers.items():
+        if str(key).lower() == "x-user-role":
+            cleaned = str(val or "").strip().lower()
+            return cleaned or "doctor"
+    return "doctor"
+
+
+def _require_permission(role: str, permission: str) -> dict[str, Any] | None:
+    perms = ROLE_PERMISSIONS.get(role)
+    if perms is None:
+        return _response(403, {"error": f"Access denied: unrecognized role '{role}'."})
+    if permission not in perms:
+        return _response(403, {"error": ADMIN_FORBIDDEN_MSG})
+    return None
 
 
 def _parse_json_body(event: dict[str, Any]) -> dict[str, Any]:
@@ -124,6 +175,13 @@ def _parse_json_body(event: dict[str, Any]) -> dict[str, Any]:
     return parsed
 
 
+def _sanitize_id(raw_id: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "", unquote(raw_id).strip())
+    if not cleaned or ".." in cleaned:
+        raise ValueError("Invalid identifier format.")
+    return cleaned
+
+
 def _sanitize_filename(raw_name: str) -> str:
     base = os.path.basename(raw_name.replace("\\", "/")).strip()
     stem, ext = os.path.splitext(base)
@@ -134,13 +192,13 @@ def _sanitize_filename(raw_name: str) -> str:
 
 
 def _sanitize_relative_key(raw_key: str, source_prefix: str, backup_prefix: str) -> str:
-    cleaned = raw_key.replace("\\", "/").strip().lstrip("/")
+    cleaned = unquote(raw_key).replace("\\", "/").strip().lstrip("/")
     for prefix in (source_prefix, backup_prefix):
         if prefix and cleaned.startswith(prefix):
             cleaned = cleaned[len(prefix):]
     cleaned = cleaned.lstrip("/")
     if not cleaned or ".." in cleaned.split("/"):
-        raise ValueError("Invalid file key specified.")
+        raise ValueError("Invalid S3 object key specified.")
     return cleaned
 
 
@@ -160,7 +218,22 @@ def _get_max_file_size_bytes() -> int:
         return DEFAULT_MAX_FILE_SIZE_BYTES
 
 
-def _read_json_from_s3(s3_client: Any, bucket: str, key: str, default: Any) -> Any:
+def _categorize_relative_key(relative_key: str) -> tuple[str, str]:
+    if relative_key.startswith("patients/"):
+        pid = os.path.splitext(os.path.basename(relative_key))[0]
+        return "Patient Profile", pid
+    if relative_key.startswith("prescriptions/"):
+        parts = relative_key.split("/")
+        pid = parts[1] if len(parts) >= 3 else ""
+        return "Prescription", pid
+    if relative_key.startswith("records/"):
+        parts = relative_key.split("/")
+        pid = parts[1] if len(parts) >= 3 else ""
+        return "Medical Record", pid
+    return "Hospital File", ""
+
+
+def _read_json_from_s3(s3_client: Any, bucket: str, key: str, default: Any = None) -> Any:
     try:
         obj = s3_client.get_object(Bucket=bucket, Key=key)
         return json.loads(obj["Body"].read().decode("utf-8"))
@@ -168,19 +241,80 @@ def _read_json_from_s3(s3_client: Any, bucket: str, key: str, default: Any) -> A
         code = exc.response.get("Error", {}).get("Code", "")
         if code in ("NoSuchKey", "404", "NotFound"):
             return default
-        logger.warning("S3 read error for %s: %s", key, exc)
+        logger.warning("S3 read error for %s/%s: %s", bucket, key, exc)
         return default
     except Exception as exc:
-        logger.warning("Malformed JSON at %s: %s", key, exc)
+        logger.warning("Malformed JSON at %s/%s: %s", bucket, key, exc)
         return default
 
 
-def _append_history(
-    s3_client: Any,
-    bucket: str,
-    history_key: str,
-    entry: dict[str, Any],
-) -> None:
+def _read_json_batch(s3_client: Any, bucket: str, keys: list[str]) -> list[dict[str, Any]]:
+    capped = keys[:MAX_CONCURRENT_S3_READS]
+    if not capped:
+        return []
+    results: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(_read_json_from_s3, s3_client, bucket, key, None) for key in capped]
+        for fut in futures:
+            data = fut.result()
+            if isinstance(data, dict):
+                results.append(data)
+    return results
+
+
+def _list_bucket_objects(s3_client: Any, bucket: str, prefix: str) -> dict[str, dict[str, Any]]:
+    objects: dict[str, dict[str, Any]] = {}
+    paginator = s3_client.get_paginator("list_objects_v2")
+    for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
+        for item in page.get("Contents", []):
+            key = item["Key"]
+            if key == prefix or key.endswith("/"):
+                continue
+            rel = key[len(prefix):].lstrip("/")
+            if not rel:
+                continue
+            objects[rel] = {
+                "key": key,
+                "relativeKey": rel,
+                "sizeBytes": int(item.get("Size", 0)),
+                "etag": str(item.get("ETag", "")).strip('"'),
+                "lastModifiedDt": item["LastModified"].astimezone(timezone.utc),
+                "lastModified": _utc_iso(item["LastModified"]),
+            }
+    return objects
+
+
+def _fetch_head_metadata(s3_client: Any, bucket: str, key: str) -> dict[str, Any]:
+    try:
+        head = s3_client.head_object(Bucket=bucket, Key=key)
+        meta = head.get("Metadata") or {}
+        return {
+            "patientId": meta.get("patient-id", ""),
+            "department": meta.get("department", "General"),
+            "uploadedBy": meta.get("uploaded-by", "Hospital Staff"),
+            "originalFilename": meta.get("original-filename", ""),
+            "notes": meta.get("notes", ""),
+            "contentType": head.get("ContentType", "application/octet-stream"),
+            "versionId": head.get("VersionId"),
+        }
+    except Exception as exc:
+        logger.debug("head_object failed for %s/%s: %s", bucket, key, exc)
+        return {}
+
+
+def _fetch_head_batch(s3_client: Any, bucket: str, keys: list[str]) -> dict[str, dict[str, Any]]:
+    capped = keys[:MAX_CONCURRENT_S3_READS]
+    if not capped:
+        return {}
+    results: dict[str, dict[str, Any]] = {}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = {key: pool.submit(_fetch_head_metadata, s3_client, bucket, key) for key in capped}
+        for key, fut in futures.items():
+            results[key] = fut.result()
+    return results
+
+
+def _append_history(s3_client: Any, bucket: str, history_key: str, entry: dict[str, Any]) -> None:
     existing = _read_json_from_s3(s3_client, bucket, history_key, [])
     if not isinstance(existing, list):
         existing = []
@@ -200,92 +334,25 @@ def _publish_sns(
     message: str,
 ) -> tuple[str | None, str | None]:
     if not topic_arn:
-        logger.info("SNS_TOPIC_ARN not configured; skipping SNS publish for '%s'.", subject)
-        return None, "SNS_TOPIC_ARN not configured."
+        logger.info("SNS_TOPIC_ARN not set; skipping SNS publish for '%s'.", subject)
+        return None, "SNS_TOPIC_ARN is not configured."
     try:
-        res = sns_client.publish(
-            TopicArn=topic_arn,
-            Subject=subject[:100],
-            Message=message,
-        )
+        res = sns_client.publish(TopicArn=topic_arn, Subject=subject[:100], Message=message)
         return res.get("MessageId"), None
     except Exception as exc:
         logger.error("SNS publish error: %s", exc)
         return None, str(exc)
 
 
-def _list_bucket_objects(s3_client: Any, bucket: str, prefix: str) -> dict[str, dict[str, Any]]:
-    objects: dict[str, dict[str, Any]] = {}
-    paginator = s3_client.get_paginator("list_objects_v2")
-    for page in paginator.paginate(Bucket=bucket, Prefix=prefix):
-        for item in page.get("Contents", []):
-            key = item["Key"]
-            if key == prefix or key.endswith("/"):
-                continue
-            rel = key[len(prefix):].lstrip("/")
-            if not rel:
-                continue
-            objects[rel] = {
-                "key": key,
-                "relativeName": rel,
-                "sizeBytes": int(item.get("Size", 0)),
-                "etag": str(item.get("ETag", "")).strip('"'),
-                "lastModifiedDt": item["LastModified"].astimezone(timezone.utc),
-                "lastModified": _utc_iso(item["LastModified"]),
-            }
-    return objects
-
-
-def _fetch_head_metadata(
-    s3_client: Any,
-    bucket: str,
-    key: str,
-) -> dict[str, Any]:
-    try:
-        head = s3_client.head_object(Bucket=bucket, Key=key)
-        meta = head.get("Metadata") or {}
-        return {
-            "department": meta.get("department", "General"),
-            "uploadedBy": meta.get("uploaded-by", "Hospital Administrator"),
-            "originalFilename": meta.get("original-filename", ""),
-            "notes": meta.get("notes", ""),
-            "contentType": head.get("ContentType", "application/octet-stream"),
-            "versionId": head.get("VersionId"),
-        }
-    except Exception as exc:
-        logger.debug("head_object failed for %s/%s: %s", bucket, key, exc)
-        return {}
-
-
-def _fetch_metadata_batch(
-    s3_client: Any,
-    bucket: str,
-    keys: list[str],
-) -> dict[str, dict[str, Any]]:
-    capped_keys = keys[:MAX_HEAD_OBJECT_CALLS]
-    if not capped_keys:
-        return {}
-    results: dict[str, dict[str, Any]] = {}
-    with ThreadPoolExecutor(max_workers=8) as pool:
-        futures = {key: pool.submit(_fetch_head_metadata, s3_client, bucket, key) for key in capped_keys}
-        for key, fut in futures.items():
-            results[key] = fut.result()
-    return results
-
-
 def _get_bucket_versioning_status(s3_client: Any, bucket: str) -> str:
     try:
         res = s3_client.get_bucket_versioning(Bucket=bucket)
         return str(res.get("Status") or "Disabled")
-    except Exception as exc:
-        logger.warning("Unable to inspect versioning for %s: %s", bucket, exc)
+    except Exception:
         return "Unknown"
 
 
-def _compute_next_backup_iso(
-    schedule_expr: str,
-    last_success_iso: str | None,
-) -> str | None:
+def _compute_next_backup_iso(schedule_expr: str, last_success_iso: str | None) -> str | None:
     expr = (schedule_expr or "").strip()
     now = _utc_now()
     base = now
@@ -313,46 +380,479 @@ def _compute_next_backup_iso(
         while nxt <= now:
             nxt += timedelta(days=7)
         return _utc_iso(nxt)
-
-    cron_match = re.match(r"^cron\((\d{1,2})\s+(\d{1,2})\s+\*\s+\*\s+\?\s+\*\)$", expr)
-    if cron_match:
-        minute = int(cron_match.group(1))
-        hour = int(cron_match.group(2))
-        candidate = now.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        if candidate <= now:
-            candidate += timedelta(days=1)
-        return _utc_iso(candidate)
-
-    weekly_cron_match = re.match(r"^cron\((\d{1,2})\s+(\d{1,2})\s+\?\s+\*\s+MON\s+\*\)$", expr)
-    if weekly_cron_match:
-        minute = int(weekly_cron_match.group(1))
-        hour = int(weekly_cron_match.group(2))
-        days_ahead = (0 - now.weekday()) % 7
-        candidate = (now + timedelta(days=days_ahead)).replace(
-            hour=hour, minute=minute, second=0, microsecond=0
-        )
-        if candidate <= now:
-            candidate += timedelta(days=7)
-        return _utc_iso(candidate)
-
     return None
 
 
-def _handle_upload(
-    event: dict[str, Any],
+def _next_sequential_id(existing_ids: list[str], prefix: str, start: int = 1001) -> str:
+    highest = start - 1
+    pattern = re.compile(rf"^{re.escape(prefix)}-(\d+)$")
+    for item in existing_ids:
+        match = pattern.match(item)
+        if match:
+            highest = max(highest, int(match.group(1)))
+    return f"{prefix}-{highest + 1}"
+
+
+def _patient_exists(s3_client: Any, bucket: str, source_prefix: str, patient_id: str) -> dict[str, Any] | None:
+    key = f"{source_prefix}patients/{patient_id}.json"
+    data = _read_json_from_s3(s3_client, bucket, key, None)
+    return data if isinstance(data, dict) else None
+
+
+# ---------- Patient Endpoints ----------
+
+def _handle_list_patients(
     s3_client: Any,
-    sns_client: Any,
     source_bucket: str,
     source_prefix: str,
-    sns_topic_arn: str,
+) -> dict[str, Any]:
+    patients_prefix = f"{source_prefix}patients/"
+    rx_prefix = f"{source_prefix}prescriptions/"
+    rec_prefix = f"{source_prefix}records/"
+
+    patient_objs = _list_bucket_objects(s3_client, source_bucket, patients_prefix)
+    rx_objs = _list_bucket_objects(s3_client, source_bucket, rx_prefix)
+    rec_objs = _list_bucket_objects(s3_client, source_bucket, rec_prefix)
+
+    rx_counts: dict[str, int] = {}
+    for rel in rx_objs:
+        pid = rel.split("/", 1)[0]
+        rx_counts[pid] = rx_counts.get(pid, 0) + 1
+
+    rec_counts: dict[str, int] = {}
+    for rel in rec_objs:
+        pid = rel.split("/", 1)[0]
+        rec_counts[pid] = rec_counts.get(pid, 0) + 1
+
+    patient_keys = [obj["key"] for obj in patient_objs.values() if obj["key"].endswith(".json")]
+    profiles = _read_json_batch(s3_client, source_bucket, patient_keys)
+
+    enriched: list[dict[str, Any]] = []
+    for prof in profiles:
+        pid = str(prof.get("patientId") or "")
+        if not pid:
+            continue
+        enriched.append(
+            {
+                **prof,
+                "prescriptionsCount": rx_counts.get(pid, 0),
+                "recordsCount": rec_counts.get(pid, 0),
+            }
+        )
+
+    enriched.sort(key=lambda item: item.get("updatedAt") or item.get("createdAt") or "", reverse=True)
+    return _response(200, {"patients": enriched, "count": len(enriched)})
+
+
+def _handle_create_patient(
+    event: dict[str, Any],
+    s3_client: Any,
+    source_bucket: str,
+    source_prefix: str,
+    user_role: str,
 ) -> dict[str, Any]:
     body = _parse_json_body(event)
+    full_name = str(body.get("fullName") or "").strip()
+    mobile = str(body.get("mobileNumber") or "").strip()
+
+    if not full_name:
+        return _response(400, {"error": "Patient full name is required."})
+    if not mobile or len(re.sub(r"\D", "", mobile)) < 7:
+        return _response(400, {"error": "A valid mobile number (at least 7 digits) is required."})
+
+    patients_prefix = f"{source_prefix}patients/"
+    existing_objs = _list_bucket_objects(s3_client, source_bucket, patients_prefix)
+    existing_ids = [os.path.splitext(rel)[0] for rel in existing_objs]
+    patient_id = _next_sequential_id(existing_ids, "PAT", 1001)
+
+    now_iso = _utc_iso()
+    patient_doc = {
+        "patientId": patient_id,
+        "fullName": full_name,
+        "mobileNumber": mobile,
+        "age": str(body.get("age") or "").strip(),
+        "gender": str(body.get("gender") or "").strip() or "Unspecified",
+        "bloodGroup": str(body.get("bloodGroup") or "").strip() or "Unknown",
+        "department": str(body.get("department") or "").strip() or "General Medicine",
+        "notes": str(body.get("notes") or "").strip(),
+        "createdAt": now_iso,
+        "updatedAt": now_iso,
+        "createdByRole": user_role,
+        "s3Key": f"{patients_prefix}{patient_id}.json",
+    }
+
+    put_res = s3_client.put_object(
+        Bucket=source_bucket,
+        Key=patient_doc["s3Key"],
+        Body=json.dumps(patient_doc, indent=2).encode("utf-8"),
+        ContentType="application/json",
+        Metadata={
+            "patient-id": patient_id,
+            "department": _ascii_meta(patient_doc["department"], "General", 100),
+            "uploaded-by": _ascii_meta(user_role, "doctor", 64),
+        },
+    )
+
+    logger.info(json.dumps({"event": "PATIENT_CREATED", "patientId": patient_id, "role": user_role}))
+    return _response(
+        201,
+        {
+            "message": f"Patient profile {patient_id} saved to Source S3 ({patient_doc['s3Key']}).",
+            "patient": {**patient_doc, "prescriptionsCount": 0, "recordsCount": 0},
+            "versionId": put_res.get("VersionId"),
+            "etag": str(put_res.get("ETag", "")).strip('"'),
+        },
+    )
+
+
+def _handle_update_patient(
+    event: dict[str, Any],
+    patient_id: str,
+    s3_client: Any,
+    source_bucket: str,
+    source_prefix: str,
+    user_role: str,
+) -> dict[str, Any]:
+    safe_pid = _sanitize_id(patient_id)
+    key = f"{source_prefix}patients/{safe_pid}.json"
+    existing = _read_json_from_s3(s3_client, source_bucket, key, None)
+    if not isinstance(existing, dict):
+        return _response(404, {"error": f"Patient '{safe_pid}' not found in Source S3."})
+
+    body = _parse_json_body(event)
+    full_name = str(body.get("fullName", existing.get("fullName", ""))).strip()
+    mobile = str(body.get("mobileNumber", existing.get("mobileNumber", ""))).strip()
+    if not full_name:
+        return _response(400, {"error": "Patient full name cannot be empty."})
+    if not mobile or len(re.sub(r"\D", "", mobile)) < 7:
+        return _response(400, {"error": "A valid mobile number is required."})
+
+    updated = {
+        **existing,
+        "patientId": safe_pid,
+        "fullName": full_name,
+        "mobileNumber": mobile,
+        "age": str(body.get("age", existing.get("age", ""))).strip(),
+        "gender": str(body.get("gender", existing.get("gender", "Unspecified"))).strip() or "Unspecified",
+        "bloodGroup": str(body.get("bloodGroup", existing.get("bloodGroup", "Unknown"))).strip() or "Unknown",
+        "department": str(body.get("department", existing.get("department", "General Medicine"))).strip() or "General Medicine",
+        "notes": str(body.get("notes", existing.get("notes", ""))).strip(),
+        "updatedAt": _utc_iso(),
+        "updatedByRole": user_role,
+        "s3Key": key,
+    }
+
+    put_res = s3_client.put_object(
+        Bucket=source_bucket,
+        Key=key,
+        Body=json.dumps(updated, indent=2).encode("utf-8"),
+        ContentType="application/json",
+        Metadata={
+            "patient-id": safe_pid,
+            "department": _ascii_meta(updated["department"], "General", 100),
+            "uploaded-by": _ascii_meta(user_role, "admin", 64),
+        },
+    )
+
+    return _response(
+        200,
+        {
+            "message": f"Patient profile {safe_pid} updated in Source S3.",
+            "patient": updated,
+            "versionId": put_res.get("VersionId"),
+        },
+    )
+
+
+def _handle_delete_patient(
+    patient_id: str,
+    s3_client: Any,
+    source_bucket: str,
+    source_prefix: str,
+) -> dict[str, Any]:
+    safe_pid = _sanitize_id(patient_id)
+    key = f"{source_prefix}patients/{safe_pid}.json"
+    existing = _read_json_from_s3(s3_client, source_bucket, key, None)
+    if not isinstance(existing, dict):
+        return _response(404, {"error": f"Patient '{safe_pid}' not found in Source S3."})
+
+    s3_client.delete_object(Bucket=source_bucket, Key=key)
+    logger.info(json.dumps({"event": "PATIENT_DELETED_FROM_SOURCE", "patientId": safe_pid, "key": key}))
+
+    return _response(
+        200,
+        {
+            "message": (
+                f"Patient '{safe_pid}' deleted from Source S3 ({key}). "
+                "Any previously backed-up copies remain safely retained in Backup S3."
+            ),
+            "patientId": safe_pid,
+            "deletedKey": key,
+        },
+    )
+
+
+# ---------- Prescription Endpoints ----------
+
+def _handle_list_prescriptions(
+    event: dict[str, Any],
+    s3_client: Any,
+    source_bucket: str,
+    source_prefix: str,
+) -> dict[str, Any]:
+    params = event.get("queryStringParameters") or {}
+    raw_pid = str(params.get("patientId") or "").strip()
+    rx_prefix = f"{source_prefix}prescriptions/"
+    if raw_pid:
+        rx_prefix = f"{rx_prefix}{_sanitize_id(raw_pid)}/"
+
+    objs = _list_bucket_objects(s3_client, source_bucket, rx_prefix)
+    keys = [obj["key"] for obj in objs.values() if obj["key"].endswith(".json")]
+    prescriptions = _read_json_batch(s3_client, source_bucket, keys)
+    prescriptions.sort(key=lambda item: item.get("updatedAt") or item.get("createdAt") or "", reverse=True)
+    return _response(200, {"prescriptions": prescriptions, "count": len(prescriptions)})
+
+
+def _validate_medications(raw_meds: Any) -> list[dict[str, str]]:
+    if not isinstance(raw_meds, list) or len(raw_meds) == 0:
+        raise ValueError("At least one medication entry is required.")
+    cleaned: list[dict[str, str]] = []
+    for med in raw_meds:
+        if not isinstance(med, dict):
+            raise ValueError("Each medication entry must be an object.")
+        name = str(med.get("name") or "").strip()
+        if not name:
+            raise ValueError("Medication name cannot be empty.")
+        cleaned.append(
+            {
+                "name": name,
+                "dosage": str(med.get("dosage") or "").strip(),
+                "frequency": str(med.get("frequency") or "").strip(),
+                "duration": str(med.get("duration") or "").strip(),
+            }
+        )
+    return cleaned
+
+
+def _handle_create_prescription(
+    event: dict[str, Any],
+    s3_client: Any,
+    source_bucket: str,
+    source_prefix: str,
+    user_role: str,
+) -> dict[str, Any]:
+    body = _parse_json_body(event)
+    raw_pid = str(body.get("patientId") or "").strip()
+    if not raw_pid:
+        return _response(400, {"error": "patientId is required."})
+    patient_id = _sanitize_id(raw_pid)
+
+    patient = _patient_exists(s3_client, source_bucket, source_prefix, patient_id)
+    if not patient:
+        return _response(404, {"error": f"Patient '{patient_id}' was not found in Source S3."})
+
+    doctor_name = str(body.get("doctorName") or "").strip()
+    diagnosis = str(body.get("diagnosis") or "").strip()
+    if not doctor_name:
+        return _response(400, {"error": "Prescribing doctor name is required."})
+    if not diagnosis:
+        return _response(400, {"error": "Clinical diagnosis is required."})
+
+    medications = _validate_medications(body.get("medications"))
+
+    all_rx_objs = _list_bucket_objects(s3_client, source_bucket, f"{source_prefix}prescriptions/")
+    existing_rx_ids = [os.path.splitext(os.path.basename(rel))[0] for rel in all_rx_objs]
+    rx_id = _next_sequential_id(existing_rx_ids, "RX", 2001)
+
+    now_iso = _utc_iso()
+    s3_key = f"{source_prefix}prescriptions/{patient_id}/{rx_id}.json"
+    rx_doc = {
+        "prescriptionId": rx_id,
+        "patientId": patient_id,
+        "patientName": patient.get("fullName", patient_id),
+        "doctorName": doctor_name,
+        "diagnosis": diagnosis,
+        "medications": medications,
+        "instructions": str(body.get("instructions") or "").strip(),
+        "followUpDate": str(body.get("followUpDate") or "").strip(),
+        "createdAt": now_iso,
+        "updatedAt": now_iso,
+        "updatedByRole": user_role,
+        "s3Key": s3_key,
+    }
+
+    put_res = s3_client.put_object(
+        Bucket=source_bucket,
+        Key=s3_key,
+        Body=json.dumps(rx_doc, indent=2).encode("utf-8"),
+        ContentType="application/json",
+        Metadata={
+            "patient-id": patient_id,
+            "prescription-id": rx_id,
+            "uploaded-by": _ascii_meta(doctor_name, user_role, 100),
+        },
+    )
+
+    return _response(
+        201,
+        {
+            "message": f"Prescription {rx_id} auto-saved to Source S3 ({s3_key}).",
+            "prescription": rx_doc,
+            "versionId": put_res.get("VersionId"),
+        },
+    )
+
+
+def _handle_update_prescription(
+    event: dict[str, Any],
+    rx_id: str,
+    s3_client: Any,
+    source_bucket: str,
+    source_prefix: str,
+    user_role: str,
+) -> dict[str, Any]:
+    safe_rx_id = _sanitize_id(rx_id)
+    body = _parse_json_body(event)
+
+    rx_prefix = f"{source_prefix}prescriptions/"
+    target_key: str | None = None
+    raw_pid = str(body.get("patientId") or "").strip()
+    if raw_pid:
+        candidate = f"{rx_prefix}{_sanitize_id(raw_pid)}/{safe_rx_id}.json"
+        if _read_json_from_s3(s3_client, source_bucket, candidate, None):
+            target_key = candidate
+
+    if not target_key:
+        all_rx_objs = _list_bucket_objects(s3_client, source_bucket, rx_prefix)
+        suffix = f"/{safe_rx_id}.json"
+        for obj in all_rx_objs.values():
+            if obj["key"].endswith(suffix):
+                target_key = obj["key"]
+                break
+
+    if not target_key:
+        return _response(404, {"error": f"Prescription '{safe_rx_id}' was not found in Source S3."})
+
+    existing = _read_json_from_s3(s3_client, source_bucket, target_key, None)
+    if not isinstance(existing, dict):
+        return _response(404, {"error": f"Prescription '{safe_rx_id}' could not be loaded."})
+
+    doctor_name = str(body.get("doctorName", existing.get("doctorName", ""))).strip()
+    diagnosis = str(body.get("diagnosis", existing.get("diagnosis", ""))).strip()
+    if not doctor_name or not diagnosis:
+        return _response(400, {"error": "Doctor name and diagnosis are required."})
+
+    medications = (
+        _validate_medications(body["medications"])
+        if "medications" in body
+        else existing.get("medications", [])
+    )
+
+    updated = {
+        **existing,
+        "prescriptionId": safe_rx_id,
+        "doctorName": doctor_name,
+        "diagnosis": diagnosis,
+        "medications": medications,
+        "instructions": str(body.get("instructions", existing.get("instructions", ""))).strip(),
+        "followUpDate": str(body.get("followUpDate", existing.get("followUpDate", ""))).strip(),
+        "updatedAt": _utc_iso(),
+        "updatedByRole": user_role,
+        "s3Key": target_key,
+    }
+
+    put_res = s3_client.put_object(
+        Bucket=source_bucket,
+        Key=target_key,
+        Body=json.dumps(updated, indent=2).encode("utf-8"),
+        ContentType="application/json",
+        Metadata={
+            "patient-id": str(updated.get("patientId", "")),
+            "prescription-id": safe_rx_id,
+            "uploaded-by": _ascii_meta(doctor_name, user_role, 100),
+        },
+    )
+
+    return _response(
+        200,
+        {
+            "message": f"Prescription {safe_rx_id} updated in Source S3 ({target_key}).",
+            "prescription": updated,
+            "versionId": put_res.get("VersionId"),
+        },
+    )
+
+
+# ---------- Medical Records Endpoints ----------
+
+def _handle_list_records(
+    event: dict[str, Any],
+    s3_client: Any,
+    source_bucket: str,
+    source_prefix: str,
+) -> dict[str, Any]:
+    params = event.get("queryStringParameters") or {}
+    raw_pid = str(params.get("patientId") or "").strip()
+    rec_prefix = f"{source_prefix}records/"
+    if raw_pid:
+        rec_prefix = f"{rec_prefix}{_sanitize_id(raw_pid)}/"
+
+    objs = _list_bucket_objects(s3_client, source_bucket, rec_prefix)
+    keys = [item["key"] for item in objs.values()]
+    meta_map = _fetch_head_batch(s3_client, source_bucket, keys)
+
+    records: list[dict[str, Any]] = []
+    for item in objs.values():
+        key = item["key"]
+        rel_after_records = key[len(f"{source_prefix}records/"):].lstrip("/")
+        parts = rel_after_records.split("/", 1)
+        pid = parts[0] if len(parts) == 2 else ""
+        fname = parts[1] if len(parts) == 2 else parts[0]
+        meta = meta_map.get(key, {})
+        ext = os.path.splitext(fname)[1].lstrip(".").upper() or "FILE"
+
+        records.append(
+            {
+                "fileName": fname,
+                "relativeKey": f"records/{rel_after_records}",
+                "s3Key": key,
+                "patientId": meta.get("patientId") or pid,
+                "department": meta.get("department", "General"),
+                "uploadedBy": meta.get("uploadedBy", "Hospital Staff"),
+                "notes": meta.get("notes", ""),
+                "fileType": ext,
+                "contentType": meta.get("contentType", "application/octet-stream"),
+                "sizeBytes": item["sizeBytes"],
+                "uploadedAt": item["lastModified"],
+                "versionId": meta.get("versionId"),
+            }
+        )
+
+    records.sort(key=lambda r: r["uploadedAt"], reverse=True)
+    return _response(200, {"records": records, "count": len(records)})
+
+
+def _handle_record_upload(
+    event: dict[str, Any],
+    s3_client: Any,
+    source_bucket: str,
+    source_prefix: str,
+) -> dict[str, Any]:
+    body = _parse_json_body(event)
+    raw_pid = str(body.get("patientId") or "").strip()
     raw_name = str(body.get("fileName") or "").strip()
     raw_content = body.get("fileContent")
-    department = _ascii_meta(body.get("department"), "Administration", 100)
-    uploaded_by = _ascii_meta(body.get("uploadedBy"), "Hospital Administrator", 100)
+    department = _ascii_meta(body.get("department"), "General Medicine", 100)
+    uploaded_by = _ascii_meta(body.get("uploadedBy"), "Attending Physician", 100)
     notes = _ascii_meta(body.get("notes"), "", 256)
     content_type = str(body.get("contentType") or "").strip()
+
+    if not raw_pid:
+        return _response(400, {"error": "patientId is required when uploading a medical record."})
+    patient_id = _sanitize_id(raw_pid)
+
+    if not _patient_exists(s3_client, source_bucket, source_prefix, patient_id):
+        return _response(404, {"error": f"Patient '{patient_id}' was not found in Source S3."})
 
     if not raw_name:
         return _response(400, {"error": "File name is required."})
@@ -360,15 +860,17 @@ def _handle_upload(
     ext = os.path.splitext(raw_name.lower())[1]
     if ext not in ALLOWED_EXTENSIONS:
         allowed_str = ", ".join(sorted(ALLOWED_EXTENSIONS))
-        return _response(
-            400,
-            {"error": f"Invalid file type '{ext or 'none'}'. Allowed types: {allowed_str}."},
-        )
+        return _response(400, {"error": f"Invalid file type '{ext or 'none'}'. Allowed: {allowed_str}."})
 
     if not raw_content or not isinstance(raw_content, str):
         return _response(400, {"error": "Empty file cannot be uploaded."})
 
-    b64_payload = raw_content.split(",", 1)[1] if "," in raw_content and raw_content.startswith("data:") else raw_content
+    b64_payload = (
+        raw_content.split(",", 1)[1]
+        if "," in raw_content and raw_content.startswith("data:")
+        else raw_content
+    ).strip()
+
     try:
         file_bytes = base64.b64decode(b64_payload, validate=True)
     except (binascii.Error, ValueError):
@@ -390,7 +892,8 @@ def _handle_upload(
         )
 
     safe_name = _sanitize_filename(raw_name)
-    object_key = f"{source_prefix}{safe_name}"
+    relative_key = f"records/{patient_id}/{safe_name}"
+    object_key = f"{source_prefix}{relative_key}"
     if not content_type:
         guessed, _ = mimetypes.guess_type(safe_name)
         content_type = guessed or "application/octet-stream"
@@ -401,6 +904,7 @@ def _handle_upload(
         Body=file_bytes,
         ContentType=content_type,
         Metadata={
+            "patient-id": patient_id,
             "department": department,
             "uploaded-by": uploaded_by,
             "original-filename": _ascii_meta(raw_name, safe_name, 180),
@@ -412,69 +916,45 @@ def _handle_upload(
     version_id = put_res.get("VersionId")
     etag = str(put_res.get("ETag", "")).strip('"')
 
-    sns_body = "\n".join(
-        [
-            "MediVault Document Upload Confirmation",
-            "======================================",
-            f"Document       : {safe_name}",
-            f"Department     : {department}",
-            f"Uploaded By    : {uploaded_by}",
-            f"File Size      : {file_size} bytes",
-            f"Source Bucket  : {source_bucket}",
-            f"S3 Key         : {object_key}",
-            f"Version ID     : {version_id or 'N/A'}",
-            f"Timestamp      : {now_iso}",
-            "",
-            "Status: Stored in Source S3 (input/) and queued for automated backup.",
-        ]
-    )
-    sns_message_id, sns_warning = _publish_sns(
-        sns_client=sns_client,
-        topic_arn=sns_topic_arn,
-        subject=f"MediVault Upload Received: {safe_name}",
-        message=sns_body,
-    )
-
     logger.info(
         json.dumps(
             {
-                "event": "DOCUMENT_UPLOADED",
+                "event": "MEDICAL_RECORD_UPLOADED",
+                "patientId": patient_id,
                 "fileName": safe_name,
                 "key": object_key,
                 "sizeBytes": file_size,
-                "department": department,
                 "versionId": version_id,
-                "snsMessageId": sns_message_id,
             }
         )
     )
 
-    payload: dict[str, Any] = {
-        "message": (
-            f"Document '{safe_name}' stored in Source S3 ({source_prefix}) "
-            "and queued for automated backup."
-        ),
-        "fileName": safe_name,
-        "key": object_key,
-        "bucket": source_bucket,
-        "sizeBytes": file_size,
-        "contentType": content_type,
-        "department": department,
-        "uploadedBy": uploaded_by,
-        "notes": notes,
-        "etag": etag,
-        "versionId": version_id,
-        "timestamp": now_iso,
-        "backupStatus": "Pending",
-        "snsMessageId": sns_message_id,
-    }
-    if sns_warning:
-        payload["snsWarning"] = sns_warning
-
-    return _response(201, payload)
+    return _response(
+        201,
+        {
+            "message": f"Medical record '{safe_name}' saved to Source S3 ({object_key}) and queued for backup.",
+            "record": {
+                "fileName": safe_name,
+                "relativeKey": relative_key,
+                "s3Key": object_key,
+                "patientId": patient_id,
+                "department": department,
+                "uploadedBy": uploaded_by,
+                "notes": notes,
+                "fileType": ext.lstrip(".").upper(),
+                "contentType": content_type,
+                "sizeBytes": file_size,
+                "uploadedAt": now_iso,
+                "versionId": version_id,
+                "etag": etag,
+            },
+        },
+    )
 
 
-def _handle_files(
+# ---------- Admin Backup, Versioning, Restore & Schedule Endpoints ----------
+
+def _handle_backup_status(
     s3_client: Any,
     events_client: Any,
     source_bucket: str,
@@ -487,16 +967,6 @@ def _handle_files(
     source_objs = _list_bucket_objects(s3_client, source_bucket, source_prefix)
     backup_objs = _list_bucket_objects(s3_client, backup_bucket, backup_prefix)
 
-    source_keys = [item["key"] for item in source_objs.values()]
-    source_meta_map = _fetch_metadata_batch(s3_client, source_bucket, source_keys)
-
-    retained_keys = [
-        item["key"]
-        for rel, item in backup_objs.items()
-        if rel not in source_objs
-    ]
-    retained_meta_map = _fetch_metadata_batch(s3_client, backup_bucket, retained_keys)
-
     files: list[dict[str, Any]] = []
     synced_count = 0
     pending_count = 0
@@ -505,7 +975,6 @@ def _handle_files(
     for rel, src in source_objs.items():
         total_source_bytes += src["sizeBytes"]
         bkp = backup_objs.get(rel)
-        meta = source_meta_map.get(src["key"], {})
 
         is_backed_up = False
         if bkp is not None:
@@ -520,43 +989,38 @@ def _handle_files(
         else:
             pending_count += 1
 
-        ext = os.path.splitext(rel)[1].lstrip(".").upper() or "FILE"
+        category, patient_id = _categorize_relative_key(rel)
         files.append(
             {
-                "fileName": rel,
+                "relativeKey": rel,
+                "displayName": os.path.basename(rel),
+                "category": category,
+                "patientId": patient_id,
                 "sourceKey": src["key"],
                 "backupKey": bkp["key"] if bkp else f"{backup_prefix}{rel}",
-                "department": meta.get("department", "General"),
-                "uploadedBy": meta.get("uploadedBy", "Hospital Administrator"),
-                "notes": meta.get("notes", ""),
-                "fileType": ext,
-                "contentType": meta.get("contentType", "application/octet-stream"),
                 "sizeBytes": src["sizeBytes"],
-                "uploadDate": src["lastModified"],
+                "lastModified": src["lastModified"],
                 "lastBackedUpAt": bkp["lastModified"] if bkp else None,
-                "sourceVersionId": meta.get("versionId"),
                 "backupStatus": status,
                 "inSource": True,
                 "inBackup": bkp is not None,
             }
         )
 
-    files.sort(key=lambda item: item["uploadDate"], reverse=True)
+    files.sort(key=lambda item: item["lastModified"], reverse=True)
 
     retained_backups: list[dict[str, Any]] = []
     total_backup_bytes = sum(item["sizeBytes"] for item in backup_objs.values())
-
     for rel, bkp in backup_objs.items():
         if rel not in source_objs:
-            meta = retained_meta_map.get(bkp["key"], {})
-            ext = os.path.splitext(rel)[1].lstrip(".").upper() or "FILE"
+            category, patient_id = _categorize_relative_key(rel)
             retained_backups.append(
                 {
-                    "fileName": rel,
+                    "relativeKey": rel,
+                    "displayName": os.path.basename(rel),
+                    "category": category,
+                    "patientId": patient_id,
                     "backupKey": bkp["key"],
-                    "department": meta.get("department", "General"),
-                    "uploadedBy": meta.get("uploadedBy", "Hospital Administrator"),
-                    "fileType": ext,
                     "sizeBytes": bkp["sizeBytes"],
                     "lastBackedUpAt": bkp["lastModified"],
                     "backupStatus": "Retained in Backup",
@@ -577,7 +1041,6 @@ def _handle_files(
         "frequency": "testing_5min",
         "scheduleExpression": SCHEDULE_DEFAULTS["testing_5min"]["expression"],
         "label": SCHEDULE_DEFAULTS["testing_5min"]["label"],
-        "timeUtc": None,
         "updatedAt": None,
     }
     settings = _read_json_from_s3(
@@ -612,8 +1075,6 @@ def _handle_files(
     last_success_ts = last_success.get("timestamp") if last_success else None
     next_backup_iso = _compute_next_backup_iso(live_schedule_expr, last_success_ts)
 
-    source_versioning = _get_bucket_versioning_status(s3_client, source_bucket)
-    backup_versioning = _get_bucket_versioning_status(s3_client, backup_bucket)
     region = os.environ.get("AWS_REGION") or boto3.session.Session().region_name or "unknown"
     topic_name = sns_topic_arn.split(":")[-1] if sns_topic_arn else ""
 
@@ -652,8 +1113,8 @@ def _handle_files(
                 "backupPrefix": backup_prefix,
                 "metadataPrefix": metadata_prefix,
                 "region": region,
-                "sourceVersioning": source_versioning,
-                "backupVersioning": backup_versioning,
+                "sourceVersioning": _get_bucket_versioning_status(s3_client, source_bucket),
+                "backupVersioning": _get_bucket_versioning_status(s3_client, backup_bucket),
                 "snsConfigured": bool(sns_topic_arn),
                 "snsTopicName": topic_name or "Unconfigured",
                 "maxFileSizeBytes": _get_max_file_size_bytes(),
@@ -676,12 +1137,8 @@ def _handle_versions(
     if not raw_key:
         return _response(400, {"error": "Query parameter 'key' is required."})
 
-    try:
-        relative_name = _sanitize_relative_key(raw_key, source_prefix, backup_prefix)
-    except ValueError as exc:
-        return _response(400, {"error": str(exc)})
-
-    backup_key = f"{backup_prefix}{relative_name}"
+    relative_key = _sanitize_relative_key(raw_key, source_prefix, backup_prefix)
+    backup_key = f"{backup_prefix}{relative_key}"
     versions: list[dict[str, Any]] = []
 
     paginator = s3_client.get_paginator("list_object_versions")
@@ -700,11 +1157,14 @@ def _handle_versions(
             )
 
     versions.sort(key=lambda item: item.get("lastModified") or "", reverse=True)
+    category, patient_id = _categorize_relative_key(relative_key)
 
     return _response(
         200,
         {
-            "fileName": relative_name,
+            "relativeKey": relative_key,
+            "category": category,
+            "patientId": patient_id,
             "backupKey": backup_key,
             "bucket": backup_bucket,
             "versionCount": len(versions),
@@ -726,19 +1186,15 @@ def _handle_restore(
 ) -> dict[str, Any]:
     started = time.monotonic()
     body = _parse_json_body(event)
-    raw_name = str(body.get("fileName") or "").strip()
+    raw_key = str(body.get("relativeKey") or body.get("fileName") or "").strip()
     version_id = str(body.get("versionId") or "").strip() or None
 
-    if not raw_name:
-        return _response(400, {"error": "Field 'fileName' is required for restore."})
+    if not raw_key:
+        return _response(400, {"error": "Field 'relativeKey' is required for restore."})
 
-    try:
-        relative_name = _sanitize_relative_key(raw_name, source_prefix, backup_prefix)
-    except ValueError as exc:
-        return _response(400, {"error": str(exc)})
-
-    backup_key = f"{backup_prefix}{relative_name}"
-    source_key = f"{source_prefix}{relative_name}"
+    relative_key = _sanitize_relative_key(raw_key, source_prefix, backup_prefix)
+    backup_key = f"{backup_prefix}{relative_key}"
+    source_key = f"{source_prefix}{relative_key}"
 
     copy_source: dict[str, Any] = {"Bucket": backup_bucket, "Key": backup_key}
     if version_id and version_id.lower() != "latest":
@@ -778,12 +1234,14 @@ def _handle_restore(
     etag = str(copy_result.get("ETag", "")).strip('"')
     restored_at = _utc_iso()
     duration_ms = int((time.monotonic() - started) * 1000)
+    category, _ = _categorize_relative_key(relative_key)
 
     sns_body = "\n".join(
         [
-            "MediVault Disaster Recovery — File Restored",
+            "MediVault Disaster Recovery — Data Restored",
             "===========================================",
-            f"Document            : {relative_name}",
+            f"Asset Category      : {category}",
+            f"Relative Key        : {relative_key}",
             f"Restored From       : s3://{backup_bucket}/{backup_key}",
             f"Backup Version ID   : {resolved_backup_version}",
             f"Restored To         : s3://{source_bucket}/{source_key}",
@@ -795,7 +1253,7 @@ def _handle_restore(
     sns_message_id, sns_warning = _publish_sns(
         sns_client=sns_client,
         topic_arn=sns_topic_arn,
-        subject="MediVault File Restored",
+        subject="MediVault Data Restored",
         message=sns_body,
     )
 
@@ -810,7 +1268,8 @@ def _handle_restore(
         "durationMs": duration_ms,
         "copiedFiles": [
             {
-                "fileName": relative_name,
+                "relativeKey": relative_key,
+                "category": category,
                 "sizeBytes": restored_size,
                 "versionId": resolved_backup_version,
                 "restoredToVersionId": new_source_version,
@@ -818,18 +1277,16 @@ def _handle_restore(
         ],
         "snsMessageId": sns_message_id,
         "error": None,
-        "details": (
-            f"Restored {relative_name} (Version: {resolved_backup_version}) "
-            f"from output/ to input/"
-        ),
+        "details": f"Restored [{category}] {relative_key} (Version: {resolved_backup_version}) to input/",
     }
     _append_history(
         s3_client, backup_bucket, f"{metadata_prefix}backup-history.json", restore_entry
     )
 
     payload: dict[str, Any] = {
-        "message": f"Restored '{relative_name}' back into Source S3 ({source_key}).",
-        "fileName": relative_name,
+        "message": f"Restored '{relative_key}' back into Source S3 ({source_key}).",
+        "relativeKey": relative_key,
+        "category": category,
         "sourceKey": source_key,
         "backupKey": backup_key,
         "restoredFromVersionId": resolved_backup_version,
@@ -854,34 +1311,19 @@ def _handle_schedule(
 ) -> dict[str, Any]:
     body = _parse_json_body(event)
     frequency = str(body.get("frequency") or "").strip().lower()
-    time_utc = str(body.get("timeUtc") or "").strip() or None
-
     if frequency not in SCHEDULE_DEFAULTS:
         return _response(
             400,
-            {"error": "Invalid frequency. Allowed values: 'daily', 'weekly', 'testing_5min'."},
+            {"error": "Invalid frequency. Allowed values: 'testing_5min', 'daily', 'weekly'."},
         )
 
     schedule_expr = SCHEDULE_DEFAULTS[frequency]["expression"]
     label = SCHEDULE_DEFAULTS[frequency]["label"]
 
-    if time_utc and frequency in ("daily", "weekly"):
-        match = re.match(r"^([01]\d|2[0-3]):([0-5]\d)$", time_utc)
-        if not match:
-            return _response(400, {"error": "Invalid timeUtc format. Expected HH:MM (24-hour UTC)."})
-        hh, mm = int(match.group(1)), int(match.group(2))
-        if frequency == "daily":
-            schedule_expr = f"cron({mm} {hh} * * ? *)"
-            label = f"Daily at {time_utc} UTC"
-        else:
-            schedule_expr = f"cron({mm} {hh} ? * MON *)"
-            label = f"Weekly (Mon {time_utc} UTC)"
-
     settings_payload = {
         "frequency": frequency,
         "scheduleExpression": schedule_expr,
         "label": label,
-        "timeUtc": time_utc,
         "updatedAt": _utc_iso(),
     }
 
@@ -909,16 +1351,16 @@ def _handle_schedule(
             code = exc.response.get("Error", {}).get("Code", "")
             warning = (
                 f"Settings saved to Backup S3, but EventBridge rule '{rule_name}' "
-                f"could not be updated ({code}: {exc.response.get('Error', {}).get('Message', str(exc))})."
+                f"could not be updated ({code})."
             )
             logger.warning(warning)
     else:
         warning = (
             "Settings saved to Backup S3 (metadata/settings.json). "
-            "Set EVENTBRIDGE_RULE_NAME in Lambda environment variables to sync EventBridge automatically."
+            "Set EVENTBRIDGE_RULE_NAME in Lambda environment variables to sync EventBridge."
         )
 
-    response_payload: dict[str, Any] = {
+    payload: dict[str, Any] = {
         "message": (
             f"Backup schedule updated to '{label}' ({schedule_expr})."
             if eventbridge_updated
@@ -929,13 +1371,15 @@ def _handle_schedule(
         "eventBridgeUpdated": eventbridge_updated,
     }
     if warning:
-        response_payload["warning"] = warning
+        payload["warning"] = warning
 
-    return _response(200, response_payload)
+    return _response(200, payload)
 
+
+# ---------- Main Router ----------
 
 def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
-    """Main AWS Lambda entrypoint for MediVault REST API endpoints."""
+    """Main AWS Lambda entrypoint for MediVault Internal Hospital & Backup API."""
     method, path = _extract_method_and_path(event)
 
     if method == "OPTIONS":
@@ -970,23 +1414,80 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             },
         )
 
+    user_role = _extract_user_role(event)
     s3_client = boto3.client("s3")
     sns_client = boto3.client("sns")
     events_client = boto3.client("events")
 
     try:
-        if path == "/upload" and method == "POST":
-            return _handle_upload(
-                event=event,
-                s3_client=s3_client,
-                sns_client=sns_client,
-                source_bucket=source_bucket,
-                source_prefix=source_prefix,
-                sns_topic_arn=sns_topic_arn,
+        # Patients
+        if path == "/patients" and method == "GET":
+            denied = _require_permission(user_role, "patients:view")
+            if denied:
+                return denied
+            return _handle_list_patients(s3_client, source_bucket, source_prefix)
+
+        if path == "/patients" and method == "POST":
+            denied = _require_permission(user_role, "patients:create")
+            if denied:
+                return denied
+            return _handle_create_patient(event, s3_client, source_bucket, source_prefix, user_role)
+
+        patient_match = re.match(r"^/patients/([^/]+)$", path)
+        if patient_match:
+            pid = patient_match.group(1)
+            if method == "PUT":
+                denied = _require_permission(user_role, "patients:manage")
+                if denied:
+                    return denied
+                return _handle_update_patient(event, pid, s3_client, source_bucket, source_prefix, user_role)
+            if method == "DELETE":
+                denied = _require_permission(user_role, "patients:manage")
+                if denied:
+                    return denied
+                return _handle_delete_patient(pid, s3_client, source_bucket, source_prefix)
+
+        # Prescriptions
+        if path == "/prescriptions" and method == "GET":
+            denied = _require_permission(user_role, "prescriptions:view")
+            if denied:
+                return denied
+            return _handle_list_prescriptions(event, s3_client, source_bucket, source_prefix)
+
+        if path == "/prescriptions" and method == "POST":
+            denied = _require_permission(user_role, "prescriptions:write")
+            if denied:
+                return denied
+            return _handle_create_prescription(event, s3_client, source_bucket, source_prefix, user_role)
+
+        rx_match = re.match(r"^/prescriptions/([^/]+)$", path)
+        if rx_match and method == "PUT":
+            denied = _require_permission(user_role, "prescriptions:write")
+            if denied:
+                return denied
+            return _handle_update_prescription(
+                event, rx_match.group(1), s3_client, source_bucket, source_prefix, user_role
             )
 
-        if path == "/files" and method == "GET":
-            return _handle_files(
+        # Medical Records
+        if path in ("/records", "/records/upload") and method == "GET":
+            denied = _require_permission(user_role, "records:view")
+            if denied:
+                return denied
+            return _handle_list_records(event, s3_client, source_bucket, source_prefix)
+
+        if path == "/records/upload" and method == "POST":
+            denied = _require_permission(user_role, "records:upload")
+            if denied:
+                return denied
+            return _handle_record_upload(event, s3_client, source_bucket, source_prefix)
+
+        # Admin Backup, Versioning, Restore & Schedule
+        if path == "/backup/status" and method == "GET":
+            denied = _require_permission(user_role, "backup:view")
+            if denied:
+                return denied
+            return _handle_backup_status(
                 s3_client=s3_client,
                 events_client=events_client,
                 source_bucket=source_bucket,
@@ -998,15 +1499,15 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             )
 
         if path == "/versions" and method == "GET":
-            return _handle_versions(
-                event=event,
-                s3_client=s3_client,
-                backup_bucket=backup_bucket,
-                source_prefix=source_prefix,
-                backup_prefix=backup_prefix,
-            )
+            denied = _require_permission(user_role, "backup:manage")
+            if denied:
+                return denied
+            return _handle_versions(event, s3_client, backup_bucket, source_prefix, backup_prefix)
 
         if path == "/restore" and method == "POST":
+            denied = _require_permission(user_role, "backup:manage")
+            if denied:
+                return denied
             return _handle_restore(
                 event=event,
                 s3_client=s3_client,
@@ -1020,6 +1521,9 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             )
 
         if path == "/schedule" and method == "POST":
+            denied = _require_permission(user_role, "backup:manage")
+            if denied:
+                return denied
             return _handle_schedule(
                 event=event,
                 s3_client=s3_client,
