@@ -41,7 +41,7 @@
       "Action": [
         "sns:Publish"
       ],
-      "Resource": "arn:aws:sns:eu-north-1:YOUR-AWS-ACCOUNT-ID:BackupAlerts"
+      "Resource": "arn:aws:sns:eu-north-1:337664200394:BackupAlerts"
     },
     {
       "Sid": "MediVaultEventBridgeScheduleControl",
@@ -50,7 +50,7 @@
         "events:PutRule",
         "events:DescribeRule"
       ],
-      "Resource": "arn:aws:events:eu-north-1:YOUR-AWS-ACCOUNT-ID:rule/MediVaultBackupSchedule"
+      "Resource": "arn:aws:events:eu-north-1:337664200394:rule/MediVaultBackupSchedule"
     },
     {
       "Sid": "MediVaultCloudWatchLogGroupCreate",
@@ -59,8 +59,8 @@
         "logs:CreateLogGroup"
       ],
       "Resource": [
-        "arn:aws:logs:eu-north-1:YOUR-AWS-ACCOUNT-ID:log-group:/aws/lambda/AutomatedBackupFunction",
-        "arn:aws:logs:eu-north-1:YOUR-AWS-ACCOUNT-ID:log-group:/aws/lambda/MediVaultApiFunction"
+        "arn:aws:logs:eu-north-1:337664200394:log-group:/aws/lambda/AutomatedBackupFunction",
+        "arn:aws:logs:eu-north-1:337664200394:log-group:/aws/lambda/MediVaultApiFunction"
       ]
     },
     {
@@ -71,8 +71,8 @@
         "logs:PutLogEvents"
       ],
       "Resource": [
-        "arn:aws:logs:eu-north-1:YOUR-AWS-ACCOUNT-ID:log-group:/aws/lambda/AutomatedBackupFunction:*",
-        "arn:aws:logs:eu-north-1:YOUR-AWS-ACCOUNT-ID:log-group:/aws/lambda/MediVaultApiFunction:*"
+        "arn:aws:logs:eu-north-1:337664200394:log-group:/aws/lambda/AutomatedBackupFunction:*",
+        "arn:aws:logs:eu-north-1:337664200394:log-group:/aws/lambda/MediVaultApiFunction:*"
       ]
     }
   ]

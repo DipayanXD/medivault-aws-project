@@ -249,7 +249,9 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
     source_bucket = os.environ.get("SOURCE_BUCKET", "medivault-source-148").strip()
     backup_bucket = os.environ.get("BACKUP_BUCKET", "medivault-backup").strip()
-    sns_topic_arn = os.environ.get("SNS_TOPIC_ARN", "").strip()
+    sns_topic_arn = os.environ.get(
+        "SNS_TOPIC_ARN", "arn:aws:sns:eu-north-1:337664200394:BackupAlerts"
+    ).strip()
     source_prefix = _normalize_prefix(os.environ.get("SOURCE_PREFIX"), "input/")
     backup_prefix = _normalize_prefix(os.environ.get("BACKUP_PREFIX"), "output/")
     metadata_prefix = _normalize_prefix(os.environ.get("METADATA_PREFIX"), "metadata/")

@@ -2,7 +2,7 @@
 
 This guide walks through deploying **MediVault – Internal Hospital Management, Backup & Recovery System** cleanly in the **AWS Management Console** (zero CLI or Terraform required) using 100% real AWS serverless services.
 
-> **Important:** Deploy all AWS resources in **`eu-north-1` (Europe — Stockholm)** to match your existing S3 buckets (`medivault-source-148`, `medivault-backup`, `medivault-web`). Keep your **12-digit AWS Account ID** handy.
+> **Important:** Deploy all AWS resources in **`eu-north-1` (Europe — Stockholm)** under AWS Account **`337664200394`** to match your S3 buckets (`medivault-source-148`, `medivault-backup`, `medivault-web`).
 
 ---
 
@@ -58,9 +58,8 @@ S3 bucket names must be globally unique across AWS (include your initials or rol
 ## Step 3 — Create Least-Privilege IAM Policy & Role
 
 1. Open **AWS Console &rarr; IAM &rarr; Policies &rarr; Create policy &rarr; JSON**.
-2. Paste `aws/iam-policy.json` (already populated with your S3 buckets `medivault-source-148` / `medivault-backup` and region `eu-north-1`) and replace:
-   - `YOUR-AWS-ACCOUNT-ID` &rarr; your 12-digit AWS Account ID
-   *(Note: `s3:DeleteObject` is scoped strictly to the Source bucket so Backup S3 remains protected against deletion.)*
+2. Paste the contents of `aws/iam-policy.json` directly into the editor (all ARNs are pre-configured for account `337664200394`, region `eu-north-1`, and buckets `medivault-source-148` / `medivault-backup`).
+   *(Note: `s3:DeleteObject` is scoped strictly to `medivault-source-148` so `medivault-backup` remains protected against deletion.)*
 3. Name the policy `MediVaultLeastPrivilegePolicy` and click **Create policy**.
 4. Go to **IAM &rarr; Roles &rarr; Create role**:
    - **Trusted entity:** `AWS service` &rarr; **Use case:** `Lambda`
@@ -86,7 +85,7 @@ S3 bucket names must be globally unique across AWS (include your initials or rol
    | --- | --- |
    | `SOURCE_BUCKET` | `medivault-source-148` |
    | `BACKUP_BUCKET` | `medivault-backup` |
-   | `SNS_TOPIC_ARN` | `<BackupAlerts Topic ARN>` |
+   | `SNS_TOPIC_ARN` | `arn:aws:sns:eu-north-1:337664200394:BackupAlerts` |
    | `SOURCE_PREFIX` | `input/` |
    | `BACKUP_PREFIX` | `output/` |
    | `METADATA_PREFIX` | `metadata/` |
@@ -106,7 +105,7 @@ S3 bucket names must be globally unique across AWS (include your initials or rol
    | --- | --- |
    | `SOURCE_BUCKET` | `medivault-source-148` |
    | `BACKUP_BUCKET` | `medivault-backup` |
-   | `SNS_TOPIC_ARN` | `<BackupAlerts Topic ARN>` |
+   | `SNS_TOPIC_ARN` | `arn:aws:sns:eu-north-1:337664200394:BackupAlerts` |
    | `SOURCE_PREFIX` | `input/` |
    | `BACKUP_PREFIX` | `output/` |
    | `METADATA_PREFIX` | `metadata/` |
