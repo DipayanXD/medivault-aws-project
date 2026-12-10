@@ -1,0 +1,71 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "MediVaultS3BucketPermissions",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListBucket",
+        "s3:ListBucketVersions",
+        "s3:GetBucketVersioning"
+      ],
+      "Resource": [
+        "arn:aws:s3:::YOUR-SOURCE-BUCKET-NAME",
+        "arn:aws:s3:::YOUR-BACKUP-BUCKET-NAME"
+      ]
+    },
+    {
+      "Sid": "MediVaultS3ObjectPermissions",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:GetObjectVersion",
+        "s3:PutObject"
+      ],
+      "Resource": [
+        "arn:aws:s3:::YOUR-SOURCE-BUCKET-NAME/*",
+        "arn:aws:s3:::YOUR-BACKUP-BUCKET-NAME/*"
+      ]
+    },
+    {
+      "Sid": "MediVaultSnsPublishAlerts",
+      "Effect": "Allow",
+      "Action": [
+        "sns:Publish"
+      ],
+      "Resource": "arn:aws:sns:YOUR-AWS-REGION:YOUR-AWS-ACCOUNT-ID:BackupAlerts"
+    },
+    {
+      "Sid": "MediVaultEventBridgeScheduleControl",
+      "Effect": "Allow",
+      "Action": [
+        "events:PutRule",
+        "events:DescribeRule"
+      ],
+      "Resource": "arn:aws:events:YOUR-AWS-REGION:YOUR-AWS-ACCOUNT-ID:rule/MediVaultBackupSchedule"
+    },
+    {
+      "Sid": "MediVaultCloudWatchLogGroupCreate",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogGroup"
+      ],
+      "Resource": [
+        "arn:aws:logs:YOUR-AWS-REGION:YOUR-AWS-ACCOUNT-ID:log-group:/aws/lambda/AutomatedBackupFunction",
+        "arn:aws:logs:YOUR-AWS-REGION:YOUR-AWS-ACCOUNT-ID:log-group:/aws/lambda/MediVaultApiFunction"
+      ]
+    },
+    {
+      "Sid": "MediVaultCloudWatchLogStreamWrite",
+      "Effect": "Allow",
+      "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+      ],
+      "Resource": [
+        "arn:aws:logs:YOUR-AWS-REGION:YOUR-AWS-ACCOUNT-ID:log-group:/aws/lambda/AutomatedBackupFunction:*",
+        "arn:aws:logs:YOUR-AWS-REGION:YOUR-AWS-ACCOUNT-ID:log-group:/aws/lambda/MediVaultApiFunction:*"
+      ]
+    }
+  ]
+}
