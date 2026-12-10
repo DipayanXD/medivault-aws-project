@@ -59,8 +59,8 @@
         "logs:CreateLogGroup"
       ],
       "Resource": [
-        "arn:aws:logs:eu-north-1:337664200394:log-group:/aws/lambda/AutomatedBackupFunction",
-        "arn:aws:logs:eu-north-1:337664200394:log-group:/aws/lambda/MediVaultApiFunction"
+        "arn:aws:logs:eu-north-1:337664200394:log-group:/aws/lambda/AutomatedBackupFunction:*",
+        "arn:aws:logs:eu-north-1:337664200394:log-group:/aws/lambda/MediVaultApiFunction:*"
       ]
     },
     {

@@ -71,8 +71,9 @@ medivault-aws/
 │   ├── api_lambda.py           # MediVaultApiFunction (RBAC + clinical CRUD + restore/schedule)
 │   └── backup_lambda.py        # AutomatedBackupFunction (EventBridge + Admin POST /backup + SNS)
 ├── aws/
-│   ├── iam-policy.json         # Least-privilege IAM policy (Source-only delete, no wildcards)
-│   └── s3-frontend-policy.json # Public read policy strictly for static frontend bucket
+│   ├── iam-policy.json                # Least-privilege Lambda execution policy (Source-only delete)
+│   ├── team-developer-iam-policy.json # Scoped IAM group policy for Members E, H, D, C
+│   └── s3-frontend-policy.json        # Public read policy strictly for static frontend bucket
 ├── DEPLOYMENT.md               # Step-by-step AWS Console guide & Viva Demo Checklist
 └── README.md                   # Architecture, RBAC matrix, and Future Scope
 ```

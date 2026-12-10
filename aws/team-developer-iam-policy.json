@@ -1,0 +1,270 @@
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "MediVaultConsoleListDiscovery",
+      "Effect": "Allow",
+      "Action": [
+        "s3:ListAllMyBuckets",
+        "lambda:ListFunctions",
+        "lambda:GetAccountSettings",
+        "sns:ListTopics",
+        "sns:ListSubscriptions",
+        "events:ListRules",
+        "events:ListEventBuses",
+        "events:DescribeEventBus",
+        "iam:ListRoles",
+        "iam:ListPolicies",
+        "iam:GetRole",
+        "iam:GetRolePolicy",
+        "iam:GetPolicy",
+        "iam:GetPolicyVersion",
+        "iam:ListAttachedRolePolicies",
+        "iam:ListRolePolicies",
+        "iam:ListPolicyVersions",
+        "logs:DescribeLogGroups",
+        "cloudwatch:GetMetricData",
+        "cloudwatch:GetMetricStatistics",
+        "cloudwatch:ListMetrics",
+        "cloudwatch:DescribeAlarms"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "MediVaultS3BucketManagement",
+      "Effect": "Allow",
+      "Action": [
+        "s3:CreateBucket",
+        "s3:ListBucket",
+        "s3:ListBucketVersions",
+        "s3:GetBucketLocation",
+        "s3:GetBucketVersioning",
+        "s3:PutBucketVersioning",
+        "s3:GetBucketPolicy",
+        "s3:PutBucketPolicy",
+        "s3:DeleteBucketPolicy",
+        "s3:GetBucketPublicAccessBlock",
+        "s3:PutBucketPublicAccessBlock",
+        "s3:GetBucketWebsite",
+        "s3:PutBucketWebsite",
+        "s3:GetEncryptionConfiguration",
+        "s3:PutEncryptionConfiguration",
+        "s3:GetBucketCORS",
+        "s3:PutBucketCORS"
+      ],
+      "Resource": [
+        "arn:aws:s3:::medivault-source-148",
+        "arn:aws:s3:::medivault-backup",
+        "arn:aws:s3:::medivault-web",
+        "arn:aws:s3:::medivault-*"
+      ]
+    },
+    {
+      "Sid": "MediVaultS3ObjectManagement",
+      "Effect": "Allow",
+      "Action": [
+        "s3:GetObject",
+        "s3:GetObjectVersion",
+        "s3:PutObject",
+        "s3:DeleteObject",
+        "s3:DeleteObjectVersion",
+        "s3:ListMultipartUploadParts",
+        "s3:AbortMultipartUpload"
+      ],
+      "Resource": [
+        "arn:aws:s3:::medivault-source-148/*",
+        "arn:aws:s3:::medivault-backup/*",
+        "arn:aws:s3:::medivault-web/*",
+        "arn:aws:s3:::medivault-*/*"
+      ]
+    },
+    {
+      "Sid": "MediVaultLambdaManagement",
+      "Effect": "Allow",
+      "Action": [
+        "lambda:CreateFunction",
+        "lambda:UpdateFunctionCode",
+        "lambda:UpdateFunctionConfiguration",
+        "lambda:GetFunction",
+        "lambda:GetFunctionConfiguration",
+        "lambda:DeleteFunction",
+        "lambda:InvokeFunction",
+        "lambda:PublishVersion",
+        "lambda:ListVersionsByFunction",
+        "lambda:AddPermission",
+        "lambda:RemovePermission",
+        "lambda:GetPolicy",
+        "lambda:TagResource"
+      ],
+      "Resource": [
+        "arn:aws:lambda:eu-north-1:337664200394:function:AutomatedBackupFunction",
+        "arn:aws:lambda:eu-north-1:337664200394:function:MediVaultApiFunction",
+        "arn:aws:lambda:eu-north-1:337664200394:function:MediVault*"
+      ]
+    },
+    {
+      "Sid": "MediVaultSnsManagement",
+      "Effect": "Allow",
+      "Action": [
+        "sns:CreateTopic",
+        "sns:GetTopicAttributes",
+        "sns:SetTopicAttributes",
+        "sns:Subscribe",
+        "sns:Unsubscribe",
+        "sns:ConfirmSubscription",
+        "sns:GetSubscriptionAttributes",
+        "sns:SetSubscriptionAttributes",
+        "sns:ListSubscriptionsByTopic",
+        "sns:Publish",
+        "sns:TagResource"
+      ],
+      "Resource": [
+        "arn:aws:sns:eu-north-1:337664200394:BackupAlerts",
+        "arn:aws:sns:eu-north-1:337664200394:MediVault*"
+      ]
+    },
+    {
+      "Sid": "MediVaultEventBridgeManagement",
+      "Effect": "Allow",
+      "Action": [
+        "events:PutRule",
+        "events:DescribeRule",
+        "events:EnableRule",
+        "events:DisableRule",
+        "events:DeleteRule",
+        "events:PutTargets",
+        "events:RemoveTargets",
+        "events:ListTargetsByRule",
+        "events:TagResource"
+      ],
+      "Resource": "arn:aws:events:eu-north-1:337664200394:rule/MediVault*"
+    },
+    {
+      "Sid": "MediVaultApiGatewayManagement",
+      "Effect": "Allow",
+      "Action": [
+        "apigateway:GET",
+        "apigateway:POST",
+        "apigateway:PUT",
+        "apigateway:PATCH",
+        "apigateway:DELETE",
+        "apigateway:TagResource"
+      ],
+      "Resource": [
+        "arn:aws:apigateway:eu-north-1::/apis",
+        "arn:aws:apigateway:eu-north-1::/apis/*",
+        "arn:aws:apigateway:eu-north-1::/restapis",
+        "arn:aws:apigateway:eu-north-1::/restapis/*",
+        "arn:aws:apigateway:eu-north-1::/tags/*"
+      ]
+    },
+    {
+      "Sid": "MediVaultCloudWatchLogsTroubleshooting",
+      "Effect": "Allow",
+      "Action": [
+        "logs:DescribeLogStreams",
+        "logs:GetLogEvents",
+        "logs:FilterLogEvents",
+        "logs:StartQuery",
+        "logs:StopQuery",
+        "logs:GetQueryResults"
+      ],
+      "Resource": [
+        "arn:aws:logs:eu-north-1:337664200394:log-group:/aws/lambda/AutomatedBackupFunction:*",
+        "arn:aws:logs:eu-north-1:337664200394:log-group:/aws/lambda/MediVaultApiFunction:*",
+        "arn:aws:logs:eu-north-1:337664200394:log-group:/aws/lambda/MediVault*:*"
+      ]
+    },
+    {
+      "Sid": "MediVaultScopedExecutionPolicyAdmin",
+      "Effect": "Allow",
+      "Action": [
+        "iam:CreatePolicy",
+        "iam:CreatePolicyVersion",
+        "iam:DeletePolicyVersion",
+        "iam:SetDefaultPolicyVersion",
+        "iam:DeletePolicy",
+        "iam:TagPolicy"
+      ],
+      "Resource": "arn:aws:iam::337664200394:policy/MediVault*"
+    },
+    {
+      "Sid": "MediVaultScopedRoleAdmin",
+      "Effect": "Allow",
+      "Action": [
+        "iam:CreateRole",
+        "iam:UpdateRole",
+        "iam:UpdateAssumeRolePolicy",
+        "iam:DeleteRole",
+        "iam:DetachRolePolicy",
+        "iam:TagRole"
+      ],
+      "Resource": "arn:aws:iam::337664200394:role/MediVault*"
+    },
+    {
+      "Sid": "MediVaultScopedAttachPolicy",
+      "Effect": "Allow",
+      "Action": "iam:AttachRolePolicy",
+      "Resource": "arn:aws:iam::337664200394:role/MediVault*",
+      "Condition": {
+        "ArnLike": {
+          "iam:PolicyARN": [
+            "arn:aws:iam::337664200394:policy/MediVault*",
+            "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "MediVaultScopedPassRole",
+      "Effect": "Allow",
+      "Action": "iam:PassRole",
+      "Resource": [
+        "arn:aws:iam::337664200394:role/MediVaultLambdaRole",
+        "arn:aws:iam::337664200394:role/MediVault*"
+      ],
+      "Condition": {
+        "StringEquals": {
+          "iam:PassedToService": [
+            "lambda.amazonaws.com",
+            "events.amazonaws.com"
+          ]
+        }
+      }
+    },
+    {
+      "Sid": "DenyBillingAccountAndPrivilegeEscalation",
+      "Effect": "Deny",
+      "Action": [
+        "aws-portal:*",
+        "billing:*",
+        "ce:*",
+        "budgets:*",
+        "account:*",
+        "organizations:*",
+        "iam:CreateUser",
+        "iam:DeleteUser",
+        "iam:CreateAccessKey",
+        "iam:UpdateLoginProfile",
+        "iam:AddUserToGroup",
+        "iam:RemoveUserFromGroup",
+        "iam:AttachUserPolicy",
+        "iam:AttachGroupPolicy",
+        "iam:PutUserPolicy",
+        "iam:PutGroupPolicy"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "ProtectTeamDeveloperPolicyFromSelfModification",
+      "Effect": "Deny",
+      "Action": [
+        "iam:CreatePolicyVersion",
+        "iam:SetDefaultPolicyVersion",
+        "iam:DeletePolicy",
+        "iam:DeletePolicyVersion"
+      ],
+      "Resource": "arn:aws:iam::337664200394:policy/MediVaultDeveloperGroupPolicy"
+    }
+  ]
+}

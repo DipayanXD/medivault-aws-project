@@ -6,6 +6,28 @@ This guide walks through deploying **MediVault – Internal Hospital Management,
 
 ---
 
+## Step 0 — Configure Team IAM Group &amp; Member Permissions (AWS Admin Only)
+
+Run this step once as the **AWS Account Administrator** so Members **E, H, D, and C** can work independently in parallel across S3, SNS, IAM (`MediVault*` roles/policies only), Lambda, EventBridge, API Gateway, and CloudWatch without billing or privilege-escalation access.
+
+| Team Member | Assigned Phases &amp; AWS Services |
+| --- | --- |
+| **Member E** | Phase 1–2: S3 Source/Backup buckets (`medivault-source-148`, `medivault-backup`), SNS topic `BackupAlerts` &amp; subscriptions, sharing ARN/bucket config. |
+| **Member C** | Phase 1–2: Project IAM role/policy (`MediVaultLambdaRole`, `MediVaultLeastPrivilegePolicy`) &amp; EventBridge rule `MediVaultBackupSchedule`. |
+| **Member H** | Phase 2–3: `AutomatedBackupFunction` Lambda deploy/test &amp; frontend-backend integration (`medivault-web`). |
+| **Member D** | Phase 2–3: `MediVaultApiFunction` Lambda deploy/test &amp; API Gateway HTTP API routes/CORS integration. |
+
+1. Open **AWS Console &rarr; IAM &rarr; Policies &rarr; Create policy &rarr; JSON**.
+2. Paste the full contents of `aws/team-developer-iam-policy.json` (already scoped to Account `337664200394`, region `eu-north-1`, `medivault-*` buckets, `MediVault*` / `AutomatedBackupFunction` Lambdas, `BackupAlerts` SNS, `MediVault*` EventBridge rules, API Gateway, CloudWatch Logs, and `iam:PassRole` restricted strictly to `MediVault*` roles for `lambda.amazonaws.com` &amp; `events.amazonaws.com`).
+3. Click **Next**, name the policy **`MediVaultDeveloperGroupPolicy`** *(exact name matches the self-modification protection Deny statement inside the policy)*, and click **Create policy**.
+4. Open **IAM &rarr; User groups &rarr; Create group**:
+   - **User group name:** `MediVaultDevelopers`
+   - **Attach permissions policies:** Select **`MediVaultDeveloperGroupPolicy`**
+   - Click **Create user group**.
+5. Open **IAM &rarr; Users &rarr; Create user** for each team member (`member-e`, `member-h`, `member-d`, `member-c`), enable **AWS Management Console access**, and add all 4 users to the **`MediVaultDevelopers`** group.
+
+---
+
 ## Step 1 — Create the 3 Amazon S3 Buckets (with S3 Versioning)
 
 S3 bucket names must be globally unique across AWS (include your initials or roll number).
@@ -203,3 +225,13 @@ S3 bucket names must be globally unique across AWS (include your initials or rol
    - If you deleted `PAT-1001` from Source S3, open **Restore Files** and observe `patients/PAT-1001.json` marked **`Deleted from Source (Retained)`**.
    - Click **View Versions**, choose an earlier S3 Version ID, and click **Restore Version**.
    - Confirm **`MediVault Data Restored`** arrives via SNS email, the patient/prescription is restored back into Source S3 (`input/`), and **Patients** / **Prescriptions** immediately displays the recovered data.
+
+### Part C: Team IAM Permissions &amp; Isolation Verification (8-Point Check)
+1. **Console Access:** Sign in as each `MediVaultDevelopers` user (Members E, H, D, C) and confirm S3, Lambda, SNS, EventBridge, API Gateway, IAM (read + `MediVault*`), and CloudWatch open without Access Denied errors.
+2. **Resource Creation &amp; Management:** Verify Member E manages `medivault-*` buckets and `BackupAlerts`, Member C manages `MediVaultLeastPrivilegePolicy` / `MediVaultLambdaRole` / `MediVaultBackupSchedule`, Member H manages `AutomatedBackupFunction`, and Member D manages `MediVaultApiFunction` / API Gateway HTTP API.
+3. **Lambda Deployment &amp; Invocation:** Test saving code edits and running a console Test event on both `AutomatedBackupFunction` and `MediVaultApiFunction`.
+4. **S3 Upload &amp; Backup Operations:** Upload a test object to `medivault-source-148/input/` and run `AutomatedBackupFunction` to verify copy into `medivault-backup/output/`.
+5. **SNS Notifications:** Publish a test message on `BackupAlerts` and confirm delivery.
+6. **EventBridge Scheduled Trigger:** Enable `MediVaultBackupSchedule` and confirm CloudWatch records a `Scheduled` run.
+7. **API Gateway Integration:** Invoke `GET /patients` and `POST /backup` (`X-User-Role: admin`) via the Invoke URL.
+8. **CloudWatch Logs &amp; Security Guardrails:** Confirm members can read `/aws/lambda/AutomatedBackupFunction` and `/aws/lambda/MediVaultApiFunction` logs, while **Billing Dashboard**, **IAM User creation**, and attaching **`AdministratorAccess`** remain **explicitly denied**.
