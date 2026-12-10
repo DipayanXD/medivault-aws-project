@@ -1,51 +1,61 @@
-# MediVault — Hospital Data Backup & Recovery System
+# MediVault — Internal Hospital Management, Automated Backup & Recovery System
 
-**BCA Final-Year Cloud Computing Project: Automated Backup Solution Using AWS**
+**BCA College Project: Automated Backup Solution Using AWS**
 
-MediVault is a 100% serverless, real-AWS hospital document intake, automated replication, versioning, and disaster recovery application. It replaces manual backup scripts with event-driven cloud automation across **Amazon S3**, **AWS Lambda (Python 3.12)**, **Amazon API Gateway (HTTP API)**, **Amazon EventBridge**, **Amazon SNS**, and **AWS IAM**.
+MediVault is an internal hospital management and serverless disaster recovery platform built from zero on **Amazon Web Services (AWS)**. Doctors and Administrators manage fictional patient profiles, auto-saved prescriptions, and clinical documents (`≤ 2 MB`) backed by private **Amazon S3 (Versioning ON)**, **AWS Lambda (Python 3.12)**, **Amazon API Gateway (HTTP API)**, **Amazon EventBridge**, **Amazon SNS**, and **least-privilege AWS IAM**.
 
-> **Zero Mock Data Policy:** Every dashboard metric, file listing, backup execution, S3 Version ID lookup, restore operation, and email alert runs directly against live AWS services.
+> **Zero Mock Data & Internal Only:** No patient portal, no hardcoded AWS keys, and no simulated backup bars—every action runs live against AWS S3, Lambda, EventBridge, and SNS.
 
 ---
 
 ## Serverless Architecture
 
 ```text
-MediVault Web Application (HTML5 / CSS3 / Vanilla JS hosted on S3)
-                            │
-                            │  HTTPS (fetch + CORS)
-                            ▼
-             Amazon API Gateway (HTTP API)
-   ┌─────────────┬──────────┴──────────┬──────────────┐
-   ▼             ▼                     ▼              ▼
-POST /upload  GET /files        GET /versions    POST /backup
-              POST /restore     POST /schedule        │
-   │             │                     │              ▼
-   └─────────────┴──────────┬──────────┘   AutomatedBackupFunction
-                            ▼              (Python 3.12 + boto3)
-                  MediVaultApiFunction                │
-                  (Python 3.12 + boto3)    ▲          │
-                            │              │          │
-                            ▼      Amazon EventBridge │
-                        Amazon S3  (5-min test /      │
-               ┌────────────┴────────────┐ Daily /    │
-               ▼                         ▼ Weekly)    ▼
-      Source S3 Bucket          Backup S3 Bucket   Amazon SNS
-      (input/ + Versioning)     (output/ +         (Real Email Alerts
-                                 metadata/ +        for Success,
-                                 Versioning)        Failure & Restore)
+MediVault Internal Hospital Web App (HTML5 / CSS3 / Vanilla JS on S3)
+                                  │
+                                  │  HTTPS (fetch + CORS + X-User-Role)
+                                  ▼
+                    Amazon API Gateway (HTTP API)
+      ┌───────────────────────────┴───────────────────────────┐
+      ▼                                                       ▼
+MediVaultApiFunction (Python 3.12)               AutomatedBackupFunction (Python 3.12)
+  • GET/POST/PUT/DELETE /patients                  • POST /backup (Admin-only via API)
+  • GET/POST/PUT        /prescriptions             • Scheduled trigger via EventBridge
+  • GET/POST            /records/upload (≤2 MB)    • Copies ALL input/ → output/
+  • GET                 /backup/status  (Admin)    • Logs to metadata/backup-history.json
+  • GET                 /versions       (Admin)    • Sends real Amazon SNS Email Alerts
+  • POST                /restore        (Admin)
+  • POST                /schedule       (Admin)
+      │                                                       ▲
+      ▼                                                       │
+  Amazon S3 (Private + S3 Versioning ON)           Amazon EventBridge
+  ├── Source Bucket:                               (5-min test / Daily / Weekly)
+  │     ├── input/patients/<PAT-ID>.json
+  │     ├── input/prescriptions/<PAT-ID>/<RX-ID>.json
+  │     └── input/records/<PAT-ID>/<filename>
+  └── Backup Bucket:
+        ├── output/... (full mirrored copies + S3 Versions)
+        └── metadata/  (backup-history.json, settings.json)
 ```
 
 ---
 
-## Core Capabilities
+## Role-Based Access Control (RBAC Matrix)
 
-- **Secure Document Intake (`POST /upload`):** Validates file extensions (`.pdf`, `.png`, `.jpg`, `.jpeg`, `.txt`, `.docx`, `.xlsx`, `.csv`) and enforces a strict **2.00 MB** (`2,097,152` bytes) cap both in browser JavaScript and server-side Lambda (returning HTTP `413` on oversized payloads).
-- **Automated & On-Demand Replication (`AutomatedBackupFunction`):** Triggered automatically by **Amazon EventBridge** or manually via **Backup Now (`POST /backup`)**. Copies documents from Source S3 (`input/`) to Backup S3 (`output/`) with `MetadataDirective="COPY"`, updates `metadata/backup-history.json`, and emails detailed **Amazon SNS** reports on both success and failure.
-- **Live Sync & Retained Backup Detection (`GET /files`):** Compares Source and Backup buckets in real time to classify documents as `Backed Up` or `Pending`, while surfacing **Retained Backup-Only** files even if deleted from Source S3.
-- **S3 Versioned Disaster Recovery (`GET /versions`, `POST /restore`):** Queries real Amazon S3 object Version IDs in Backup S3 and restores any chosen historical version back to Source S3 (`input/`), logging the restore event and sending an SNS confirmation email.
-- **Dynamic Schedule Management (`POST /schedule`):** Updates `metadata/settings.json` and synchronizes the `MediVaultBackupSchedule` EventBridge rule across 5-minute testing, daily, or weekly intervals.
-- **Least-Privilege Security (`aws/iam-policy.json`):** Zero `*FullAccess` policies and zero AWS credentials in frontend code. Source and Backup buckets remain completely private with **Block All Public Access: ON** and **S3 Versioning: Enabled**.
+Permissions are centrally declared in `ROLE_PERMISSIONS` inside both [frontend/app.js](frontend/app.js) and [backend/api_lambda.py](backend/api_lambda.py), and enforced server-side via the `X-User-Role` HTTP header (`403 Forbidden` on unauthorized calls):
+
+| Permission Flag | Capability | Doctor | Administrator |
+| --- | --- | --- | --- |
+| `patients:view` | View patient directory & clinical profiles | Yes | Yes |
+| `patients:create` | Create new patient profiles (`input/patients/`) | Yes | Yes |
+| `patients:manage` | Edit patient profiles & delete from Source S3 | No | Yes |
+| `records:view` | View uploaded medical records | Yes | Yes |
+| `records:upload` | Upload medical documents (`≤ 2 MB` validation) | Yes | Yes |
+| `prescriptions:view` | View patient prescriptions | Yes | Yes |
+| `prescriptions:write` | Create & update prescriptions (`input/prescriptions/`) | Yes | Yes |
+| `backup:view` | View Backup Management & Backup History | No | Yes |
+| `backup:manage` | Run backups, change schedule & restore S3 versions | No | Yes |
+| `system:settings` | View live AWS infrastructure diagnostics | No | Yes |
 
 ---
 
@@ -54,42 +64,31 @@ POST /upload  GET /files        GET /versions    POST /backup
 ```text
 medivault-aws/
 ├── frontend/
-│   ├── index.html              # Semantic HTML5 MediVault dashboard (all 6 views)
-│   ├── styles.css              # Minimalist healthcare SaaS CSS3 styling
-│   └── app.js                  # Vanilla JS wired to real API Gateway (API_BASE_URL at line 8)
+│   ├── index.html              # Semantic HTML5 internal portal (Doctor + Admin views)
+│   ├── styles.css              # Minimalist healthcare SaaS design system
+│   └── app.js                  # Vanilla JS with API_BASE_URL (line 8), RBAC & AWS fetch
 ├── backend/
-│   ├── backup_lambda.py        # AutomatedBackupFunction (EventBridge + POST /backup + SNS + history)
-│   └── api_lambda.py           # MediVaultApiFunction (/upload, /files, /versions, /restore, /schedule)
+│   ├── api_lambda.py           # MediVaultApiFunction (RBAC + clinical CRUD + restore/schedule)
+│   └── backup_lambda.py        # AutomatedBackupFunction (EventBridge + Admin POST /backup + SNS)
 ├── aws/
-│   ├── iam-policy.json         # Least-privilege IAM policy for both Lambdas
-│   └── s3-frontend-policy.json # Public read policy strictly for frontend hosting bucket
-├── DEPLOYMENT.md               # Step-by-step AWS Console setup + Viva Verification Checklist
-└── README.md                   # Project overview, architecture, team roles, and viva talking points
+│   ├── iam-policy.json         # Least-privilege IAM policy (Source-only delete, no wildcards)
+│   └── s3-frontend-policy.json # Public read policy strictly for static frontend bucket
+├── DEPLOYMENT.md               # Step-by-step AWS Console guide & Viva Demo Checklist
+└── README.md                   # Architecture, RBAC matrix, and Future Scope
 ```
 
 ---
 
-## Quick Start
+## Setup & Deployment
 
-Follow the complete AWS Console deployment guide in [DEPLOYMENT.md](DEPLOYMENT.md), then update `API_BASE_URL` on **line 8** of [frontend/app.js](frontend/app.js) with your Amazon API Gateway Invoke URL before uploading `frontend/` to your S3 Static Website Hosting bucket.
-
----
-
-## Suggested BCA Team Roles
-
-| Role | Responsibility |
-| --- | --- |
-| **Cloud Infrastructure & IAM Lead** | Provisions private Source/Backup S3 buckets with Versioning, static website bucket, SNS topic, and least-privilege IAM role (`aws/iam-policy.json`). |
-| **Serverless Backend Engineer** | Deploys `AutomatedBackupFunction` (`backup_lambda.py`), `MediVaultApiFunction` (`api_lambda.py`), API Gateway HTTP API routes, and EventBridge rule. |
-| **Frontend UI/UX Developer** | Configures `API_BASE_URL` in `frontend/app.js`, deploys static assets, and validates responsive layouts and client-side 2 MB negative testing. |
-| **QA & Disaster Recovery Presenter** | Demonstrates positive upload/backup, >2 MB HTTP `413` rejection, S3 deletion recovery from Backup Version History, and CloudWatch/SNS verification during viva. |
+Follow [DEPLOYMENT.md](DEPLOYMENT.md) step-by-step in the AWS Management Console, then paste your API Gateway Invoke URL into `API_BASE_URL` on **line 8** of [frontend/app.js](frontend/app.js).
 
 ---
 
-## Viva Talking Points
+## Future Scope (Staff Login & Multi-Role Expansion)
 
-1. **Why Serverless instead of EC2 cron jobs?** AWS Lambda + EventBridge removes idle server patching and OS cron failures; you pay only per millisecond of backup execution.
-2. **How is accidental deletion or ransomware overwrite handled?** Both buckets use **S3 Versioning**, and `AutomatedBackupFunction` replicates objects into a separate Backup bucket (`output/`). Even if Source S3 objects are deleted, MediVault restores exact historical Version IDs.
-3. **Why enforce the 2 MB limit in both JS and Lambda?** Client-side validation prevents wasted bandwidth and gives instant UX feedback, while Lambda's `MAX_FILE_SIZE_BYTES` check (`413 Payload Too Large`) guarantees security even if an attacker calls API Gateway directly.
-4. **How are credentials protected?** The browser talks solely to Amazon API Gateway over HTTPS; the Lambdas obtain short-lived STS credentials automatically from `MediVaultLambdaRole` with permissions restricted to exact bucket, SNS topic, EventBridge rule, and log group ARNs.
-5. **How are failures caught immediately?** `AutomatedBackupFunction` logs structured JSON errors to Amazon CloudWatch, appends a `Failed` audit entry to `metadata/backup-history.json`, and publishes an immediate `"MediVault Backup Report: FAILED"` email via Amazon SNS.
+Authentication screens and passwords are intentionally omitted in Phase 1 so clinical and cloud backup workflows can be demonstrated cleanly during academic evaluation. The codebase is architected for zero-rewrite upgrades in Phase 2:
+
+1. **Amazon Cognito User Pools + JWT Authorizer:** Replace the preview `Doctor | Admin` workspace switcher with Cognito staff sign-in and derive `X-User-Role` from verified JWT `cognito:groups` claims in API Gateway / Lambda.
+2. **Additional Hospital Roles:** Activate the pre-modeled `receptionist`, `nurse`, and `lab_tech` entries inside `ROLE_PERMISSIONS` without rewriting routes or UI components.
+3. **KMS Encryption & Compliance Auditing:** Enable AWS KMS customer-managed keys on S3 buckets and automated CloudWatch Alarms on failed backup metrics.

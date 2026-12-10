@@ -1,20 +1,20 @@
 # AWS Deployment & Viva Verification Guide — MediVault
 
-This guide provides step-by-step **AWS Management Console** instructions (zero Terraform or CLI required) to deploy **MediVault – Hospital Data Backup & Recovery System** on 100% real AWS serverless services.
+This guide walks through deploying **MediVault – Internal Hospital Management, Backup & Recovery System** cleanly in the **AWS Management Console** (zero CLI or Terraform required) using 100% real AWS serverless services.
 
-> **Important:** Choose **one AWS Region** (for example, `ap-south-1` Mumbai or `us-east-1` N. Virginia) and create every resource in that same region. Keep your **12-digit AWS Account ID** (visible in the top-right AWS Console account menu) ready.
+> **Important:** Select **one AWS Region** (such as `ap-south-1` Mumbai or `us-east-1` N. Virginia) and create every AWS resource in that same region. Keep your **12-digit AWS Account ID** handy.
 
 ---
 
-## Step 1 — Create the 3 Amazon S3 Buckets
+## Step 1 — Create the 3 Amazon S3 Buckets (with S3 Versioning)
 
-S3 bucket names must be globally unique across all AWS accounts (use lowercase letters, numbers, and hyphens, such as your initials and roll number).
+S3 bucket names must be globally unique across AWS (include your initials or roll number).
 
 ### 1A. Source S3 Bucket (Private + Versioning Enabled)
 1. Open **AWS Console &rarr; Amazon S3 &rarr; Create bucket**.
 2. **Bucket name:** e.g., `medivault-source-<unique-id>`
-3. **AWS Region:** Select your chosen region.
-4. **Block Public Access settings for this bucket:** Keep **Block *all* public access** checked (**ON**).
+3. **AWS Region:** Choose your region.
+4. **Block Public Access settings:** Keep **Block *all* public access** checked (**ON**).
 5. **Bucket Versioning:** Select **Enable**.
 6. Click **Create bucket**.
 
@@ -22,245 +22,188 @@ S3 bucket names must be globally unique across all AWS accounts (use lowercase l
 1. Click **Create bucket**.
 2. **Bucket name:** e.g., `medivault-backup-<unique-id>`
 3. **AWS Region:** Same region as Step 1A.
-4. **Block Public Access settings for this bucket:** Keep **Block *all* public access** checked (**ON**).
+4. **Block Public Access settings:** Keep **Block *all* public access** checked (**ON**).
 5. **Bucket Versioning:** Select **Enable**.
 6. Click **Create bucket**.
 
-### 1C. Frontend Static Website Hosting Bucket (Public Read Only)
+### 1C. Frontend Static Hosting Bucket (Public Read Only)
 1. Click **Create bucket**.
 2. **Bucket name:** e.g., `medivault-web-<unique-id>`
 3. **AWS Region:** Same region as Step 1A.
-4. **Block Public Access settings for this bucket:** **Uncheck** *Block all public access* and check the acknowledgement checkbox (required strictly for static website hosting; Source and Backup buckets remain completely private).
+4. **Block Public Access settings:** **Uncheck** *Block all public access* and check the acknowledgement box (strictly for the static website hosting bucket; Source and Backup buckets remain private).
 5. Click **Create bucket**.
-6. Open `medivault-web-<unique-id>` &rarr; **Properties** &rarr; scroll to **Static website hosting** &rarr; **Edit**:
-   - Select **Enable**
-   - Hosting type: **Host a static website**
-   - Index document: `index.html`
-   - Click **Save changes** and copy the **Bucket website endpoint** URL (e.g., `http://medivault-web-<unique-id>.s3-website.ap-south-1.amazonaws.com`).
-7. Open the **Permissions** tab &rarr; **Bucket policy** &rarr; **Edit**.
-8. Open `aws/s3-frontend-policy.json`, replace `YOUR-FRONTEND-BUCKET-NAME` with `medivault-web-<unique-id>`, paste it into the policy editor, and click **Save changes**.
+6. Open `medivault-web-<unique-id>` &rarr; **Properties &rarr; Static website hosting &rarr; Edit**:
+   - **Static website hosting:** `Enable`
+   - **Hosting type:** `Host a static website`
+   - **Index document:** `index.html`
+   - Save and copy the **Bucket website endpoint** URL (e.g., `http://medivault-web-<unique-id>.s3-website.ap-south-1.amazonaws.com`).
+7. Open **Permissions &rarr; Bucket policy &rarr; Edit**, paste `aws/s3-frontend-policy.json` with `YOUR-FRONTEND-BUCKET-NAME` replaced by `medivault-web-<unique-id>`, and click **Save changes**.
 
 ---
 
 ## Step 2 — Create the Amazon SNS Topic & Confirm Email Subscription
 
 1. Open **AWS Console &rarr; Amazon SNS &rarr; Topics &rarr; Create topic**.
-2. **Type:** Select **Standard** *(email subscriptions are not supported on FIFO topics)*.
+2. **Type:** **Standard** *(required for email subscriptions)*.
 3. **Name:** `BackupAlerts`
-4. Click **Create topic** and copy the **Topic ARN** (e.g., `arn:aws:sns:ap-south-1:123456789012:BackupAlerts`).
+4. Click **Create topic** and copy the **Topic ARN**.
 5. Click **Create subscription**:
    - **Protocol:** `Email`
-   - **Endpoint:** Enter the email address where you want to receive upload, backup, failure, and restore reports.
+   - **Endpoint:** Your notification email address.
 6. Click **Create subscription**.
-7. **CRITICAL:** Check your inbox for *AWS Notification - Subscription Confirmation*, click **Confirm subscription**, and refresh the SNS console until the subscription status reads **Confirmed**.
+7. **CRITICAL:** Open your email inbox, find *AWS Notification - Subscription Confirmation*, and click **Confirm subscription**. Verify status shows **Confirmed** in the SNS Console.
 
 ---
 
-## Step 3 — Create the Least-Privilege IAM Policy & Role
+## Step 3 — Create Least-Privilege IAM Policy & Role
 
-1. Open **AWS Console &rarr; IAM &rarr; Policies &rarr; Create policy**.
-2. Switch to the **JSON** editor tab.
-3. Open `aws/iam-policy.json` from this repository and replace all 4 placeholders:
+1. Open **AWS Console &rarr; IAM &rarr; Policies &rarr; Create policy &rarr; JSON**.
+2. Paste `aws/iam-policy.json` and replace:
    - `YOUR-SOURCE-BUCKET-NAME` &rarr; `medivault-source-<unique-id>`
    - `YOUR-BACKUP-BUCKET-NAME` &rarr; `medivault-backup-<unique-id>`
    - `YOUR-AWS-REGION` &rarr; e.g., `ap-south-1`
    - `YOUR-AWS-ACCOUNT-ID` &rarr; your 12-digit AWS Account ID
-4. Click **Next**, name the policy `MediVaultLeastPrivilegePolicy`, and click **Create policy**.
-5. Open **IAM &rarr; Roles &rarr; Create role**:
-   - **Trusted entity type:** `AWS service`
-   - **Use case:** `Lambda`
-   - Click **Next**.
-6. Search for and check `MediVaultLeastPrivilegePolicy`, then click **Next**.
-7. **Role name:** `MediVaultLambdaRole`
-8. Click **Create role**.
+   *(Note: `s3:DeleteObject` is scoped strictly to the Source bucket so Backup S3 remains protected against deletion.)*
+3. Name the policy `MediVaultLeastPrivilegePolicy` and click **Create policy**.
+4. Go to **IAM &rarr; Roles &rarr; Create role**:
+   - **Trusted entity:** `AWS service` &rarr; **Use case:** `Lambda`
+   - Attach `MediVaultLeastPrivilegePolicy`
+   - **Role name:** `MediVaultLambdaRole`
+   - Click **Create role**.
 
 ---
 
 ## Step 4 — Deploy Both AWS Lambda Functions (Python 3.12)
 
-### 4A. Deploy `AutomatedBackupFunction`
-1. Open **AWS Console &rarr; AWS Lambda &rarr; Create function**.
-2. Select **Author from scratch**:
+### 4A. `AutomatedBackupFunction` (`backend/backup_lambda.py`)
+1. Open **AWS Lambda &rarr; Create function &rarr; Author from scratch**:
    - **Function name:** `AutomatedBackupFunction`
    - **Runtime:** `Python 3.12`
-   - **Permissions &rarr; Execution role:** Choose **Use an existing role** &rarr; select `MediVaultLambdaRole`.
-3. Click **Create function**.
-4. In the **Code** tab:
-   - Rename `lambda_function.py` to `backup_lambda.py` (or create `backup_lambda.py`) and paste the complete contents of `backend/backup_lambda.py`.
-   - Click **Deploy**.
-   - Scroll down to **Runtime settings &rarr; Edit** and change **Handler** to:
-     ```text
-     backup_lambda.lambda_handler
-     ```
-     Click **Save**.
-5. Go to **Configuration &rarr; General configuration &rarr; Edit**:
-   - **Memory:** `256 MB`
-   - **Timeout:** `30 sec`
-   - Click **Save**.
-6. Go to **Configuration &rarr; Environment variables &rarr; Edit** and add:
+   - **Execution role:** Use existing role &rarr; `MediVaultLambdaRole`
+2. In **Code**, create/rename the handler file to `backup_lambda.py`, paste `backend/backup_lambda.py`, and click **Deploy**.
+3. Under **Runtime settings &rarr; Edit**, set **Handler** to `backup_lambda.lambda_handler`.
+4. Under **Configuration &rarr; General configuration**, set **Memory** `256 MB` and **Timeout** `30 sec`.
+5. Under **Configuration &rarr; Environment variables**, add:
 
    | Key | Value |
    | --- | --- |
    | `SOURCE_BUCKET` | `medivault-source-<unique-id>` |
    | `BACKUP_BUCKET` | `medivault-backup-<unique-id>` |
-   | `SNS_TOPIC_ARN` | `arn:aws:sns:<region>:<account-id>:BackupAlerts` |
+   | `SNS_TOPIC_ARN` | `<BackupAlerts Topic ARN>` |
    | `SOURCE_PREFIX` | `input/` |
    | `BACKUP_PREFIX` | `output/` |
    | `METADATA_PREFIX` | `metadata/` |
-   | `ALLOWED_ORIGIN` | `*` *(or your exact S3 website endpoint URL)* |
+   | `ALLOWED_ORIGIN` | `*` *(or your S3 website endpoint)* |
 
-### 4B. Deploy `MediVaultApiFunction`
-1. Open **AWS Console &rarr; AWS Lambda &rarr; Create function**.
-2. Select **Author from scratch**:
+### 4B. `MediVaultApiFunction` (`backend/api_lambda.py`)
+1. Open **AWS Lambda &rarr; Create function &rarr; Author from scratch**:
    - **Function name:** `MediVaultApiFunction`
    - **Runtime:** `Python 3.12`
-   - **Permissions &rarr; Execution role:** Choose **Use an existing role** &rarr; select `MediVaultLambdaRole`.
-3. Click **Create function**.
-4. In the **Code** tab:
-   - Create/rename the file to `api_lambda.py` and paste the complete contents of `backend/api_lambda.py`.
-   - Click **Deploy**.
-   - Under **Runtime settings &rarr; Edit**, set **Handler** to:
-     ```text
-     api_lambda.lambda_handler
-     ```
-     Click **Save**.
-5. Go to **Configuration &rarr; General configuration &rarr; Edit**:
-   - **Memory:** `256 MB`
-   - **Timeout:** `30 sec`
-   - Click **Save**.
-6. Go to **Configuration &rarr; Environment variables &rarr; Edit** and add:
+   - **Execution role:** Use existing role &rarr; `MediVaultLambdaRole`
+2. In **Code**, create/rename the file to `api_lambda.py`, paste `backend/api_lambda.py`, and click **Deploy**.
+3. Under **Runtime settings &rarr; Edit**, set **Handler** to `api_lambda.lambda_handler`.
+4. Under **Configuration &rarr; General configuration**, set **Memory** `256 MB` and **Timeout** `30 sec`.
+5. Under **Configuration &rarr; Environment variables**, add:
 
    | Key | Value |
    | --- | --- |
    | `SOURCE_BUCKET` | `medivault-source-<unique-id>` |
    | `BACKUP_BUCKET` | `medivault-backup-<unique-id>` |
-   | `SNS_TOPIC_ARN` | `arn:aws:sns:<region>:<account-id>:BackupAlerts` |
+   | `SNS_TOPIC_ARN` | `<BackupAlerts Topic ARN>` |
    | `SOURCE_PREFIX` | `input/` |
    | `BACKUP_PREFIX` | `output/` |
    | `METADATA_PREFIX` | `metadata/` |
    | `EVENTBRIDGE_RULE_NAME` | `MediVaultBackupSchedule` |
    | `MAX_FILE_SIZE_BYTES` | `2097152` |
-   | `ALLOWED_ORIGIN` | `*` *(or your exact S3 website endpoint URL)* |
+   | `ALLOWED_ORIGIN` | `*` *(or your S3 website endpoint)* |
 
 ---
 
-## Step 5 — Configure Amazon API Gateway (HTTP API + CORS)
+## Step 5 — Configure Amazon API Gateway (HTTP API + RBAC CORS)
 
-1. Open **AWS Console &rarr; Amazon API Gateway &rarr; Create API**.
-2. Choose **HTTP API &rarr; Build**.
-3. **API name:** `medivault-backup-api`
-4. Under **Integrations**, click **Add integration**:
-   - Integration type: **Lambda** &rarr; select `MediVaultApiFunction`
-   - Add a second integration: **Lambda** &rarr; select `AutomatedBackupFunction`
-5. Click **Next** and configure all 6 routes:
-   - `POST` `/upload` &rarr; `MediVaultApiFunction`
-   - `GET` `/files` &rarr; `MediVaultApiFunction`
-   - `GET` `/versions` &rarr; `MediVaultApiFunction`
-   - `POST` `/restore` &rarr; `MediVaultApiFunction`
-   - `POST` `/schedule` &rarr; `MediVaultApiFunction`
-   - `POST` `/backup` &rarr; `AutomatedBackupFunction`
-   *(If the creation wizard only attaches one integration initially, create the API first and then add/attach the remaining routes under **Develop &rarr; Routes**.)*
-6. Click **Next** for **Stages**: keep `$default` with **Auto-deploy** enabled &rarr; **Next** &rarr; **Create**.
-7. Open **Develop &rarr; CORS &rarr; Configure**:
-   - **Access-Control-Allow-Origin:** `*` *(or your exact S3 Static Website URL)*
-   - **Access-Control-Allow-Headers:** `content-type`, `authorization`, `x-requested-with`
-   - **Access-Control-Allow-Methods:** `GET`, `POST`, `OPTIONS`
+1. Open **AWS Console &rarr; Amazon API Gateway &rarr; Create API &rarr; HTTP API &rarr; Build**.
+2. **API name:** `medivault-hospital-api`
+3. Create integrations for `MediVaultApiFunction` and `AutomatedBackupFunction`, and configure **all** routes on the `$default` stage (with **Auto-deploy** enabled):
+
+   | Method | Resource Path | Lambda Target | Access Level |
+   | --- | --- | --- | --- |
+   | `GET` | `/patients` | `MediVaultApiFunction` | Doctor &amp; Admin |
+   | `POST` | `/patients` | `MediVaultApiFunction` | Doctor &amp; Admin |
+   | `PUT` | `/patients/{patientId}` | `MediVaultApiFunction` | Admin Only (`403` for Doctor) |
+   | `DELETE` | `/patients/{patientId}` | `MediVaultApiFunction` | Admin Only (`403` for Doctor) |
+   | `GET` | `/prescriptions` | `MediVaultApiFunction` | Doctor &amp; Admin |
+   | `POST` | `/prescriptions` | `MediVaultApiFunction` | Doctor &amp; Admin |
+   | `PUT` | `/prescriptions/{prescriptionId}` | `MediVaultApiFunction` | Doctor &amp; Admin |
+   | `GET` | `/records` | `MediVaultApiFunction` | Doctor &amp; Admin |
+   | `POST` | `/records/upload` | `MediVaultApiFunction` | Doctor &amp; Admin |
+   | `GET` | `/backup/status` | `MediVaultApiFunction` | Admin Only (`403` for Doctor) |
+   | `GET` | `/versions` | `MediVaultApiFunction` | Admin Only (`403` for Doctor) |
+   | `POST` | `/restore` | `MediVaultApiFunction` | Admin Only (`403` for Doctor) |
+   | `POST` | `/schedule` | `MediVaultApiFunction` | Admin Only (`403` for Doctor) |
+   | `POST` | `/backup` | `AutomatedBackupFunction` | Admin Only (`403` for Doctor) |
+
+4. Open **Develop &rarr; CORS &rarr; Configure** and set **exact** CORS settings (explicitly allowing `X-User-Role`):
+   - **Access-Control-Allow-Origin:** `*` *(or your S3 Static Website URL)*
+   - **Access-Control-Allow-Methods:** `GET`, `POST`, `PUT`, `DELETE`, `OPTIONS`
+   - **Access-Control-Allow-Headers:** `Content-Type`, `Accept`, `X-User-Role`
    - Click **Save**.
-8. Open **Stages** (or the API overview page) and copy the **Invoke URL** (e.g., `https://abc123xyz.execute-api.ap-south-1.amazonaws.com`).
+5. Copy the API **Invoke URL** from **Stages** (e.g., `https://abc123xyz.execute-api.ap-south-1.amazonaws.com`).
 
 ---
 
 ## Step 6 — Configure Amazon EventBridge Rule (`MediVaultBackupSchedule`)
 
-> **Note:** Create a classic **EventBridge Rule** named `MediVaultBackupSchedule` (rather than EventBridge Scheduler) so `MediVaultApiFunction`'s **Save Schedule** (`POST /schedule`) can update the rule expression directly via `events:PutRule`.
+> **Important:** Create a classic **EventBridge Rule** named `MediVaultBackupSchedule` so `MediVaultApiFunction` (`POST /schedule`) can dynamically update its rate expression via `events:PutRule`.
 
-### During Testing / College Viva (Every 5 Minutes)
 1. Open **AWS Console &rarr; Amazon EventBridge &rarr; Rules &rarr; Create rule**.
 2. **Name:** `MediVaultBackupSchedule`
-3. **Event bus:** `default`
-4. **Rule type:** Select **Schedule** and click **Continue to create rule** *(stay in EventBridge Rules if prompted about EventBridge Scheduler)*.
-5. **Schedule pattern:** Choose **A schedule that runs at a regular rate, such as every 10 minutes** &rarr; set **Rate expression** to `5` `Minutes` (`rate(5 minutes)`).
-6. Click **Next**.
-7. **Target:**
-   - **Target types:** `AWS service`
-   - **Select a target:** `Lambda function`
-   - **Function:** `AutomatedBackupFunction`
-8. Click **Next** through tags, review, and click **Create rule**.
-
-### For Daily Production (After Viva)
-- Either switch the schedule to **Daily** or **Weekly** inside the MediVault **Backup Management** UI and click **Save Schedule**, or edit `MediVaultBackupSchedule` in the EventBridge Console to `rate(1 day)` or `cron(0 18 * * ? *)`.
-- *Cost-saving tip:* Disable `MediVaultBackupSchedule` after grading if you do not want continuous 5-minute test runs.
+3. **Rule type:** Select **Schedule** &rarr; **Continue to create rule** *(stay in EventBridge Rules)*.
+4. **Rate expression:** `5` `Minutes` (`rate(5 minutes)`) for college viva testing.
+5. **Target:** `AWS service` &rarr; `Lambda function` &rarr; `AutomatedBackupFunction`.
+6. Create the rule. *(After viva, switch to `Daily` or `Weekly` inside MediVault's Backup Management view or disable the rule.)*
 
 ---
 
-## Step 7 — Update `API_BASE_URL` & Deploy `frontend/` to S3
+## Step 7 — Update `API_BASE_URL` & Host `frontend/` on S3
 
 1. Open `frontend/app.js`.
-2. Update **line 8** with your API Gateway **Invoke URL** from Step 5 (with **no trailing slash**):
+2. Update **line 8** with your API Gateway **Invoke URL** (no trailing slash):
    ```javascript
    const API_BASE_URL = "https://abc123xyz.execute-api.ap-south-1.amazonaws.com";
    ```
-3. Save `frontend/app.js`.
-4. Open **AWS Console &rarr; Amazon S3 &rarr; `medivault-web-<unique-id>` &rarr; Upload**.
-5. Upload `index.html`, `styles.css`, and `app.js` directly into the **root** of `medivault-web-<unique-id>`.
-6. Open your **Bucket website endpoint** URL (`http://medivault-web-<unique-id>.s3-website.<region>.amazonaws.com`).
-7. Confirm the sidebar status pill turns green (**Connected to AWS**) and **Settings** displays real S3 bucket names and `Enabled` versioning status.
+3. Upload `frontend/index.html`, `frontend/styles.css`, and `frontend/app.js` directly to the **root** of `medivault-web-<unique-id>`.
+4. Open your S3 **Bucket website endpoint** URL and verify the topbar AWS pill turns green (**Connected**).
 
 ---
 
-## Step 8 — End-to-End Viva Verification Checklist
+## Step 8 — End-to-End Viva Demo Checklist
 
-### Test 1: Positive End-to-End Test (Upload &rarr; S3 `input/` &rarr; Backup &rarr; S3 `output/` &rarr; SNS Email)
-1. Open the **Hospital Files** view in MediVault.
-2. Choose Department `Radiology`, keep `Hospital Administrator`, add a fictional note, and upload a valid document under 2 MB (e.g., `Patient_Report_001.pdf` or `Lab_Report_023.pdf`).
-3. Click **Upload to Source S3**.
-4. **Verify:**
-   - The UI shows the stored `input/Patient_Report_001.pdf` key, Source Version ID, and `SNS MessageId`.
-   - The document appears in **Dashboard** and **Hospital Files** with status **`Pending`**.
-   - In AWS S3 Console, confirm `input/Patient_Report_001.pdf` exists in `medivault-source-<unique-id>`.
-5. Click **Backup Now** on the Dashboard (or wait up to 5 minutes for EventBridge).
-6. **Verify:**
-   - The UI confirms files copied, bytes transferred, duration, and `SNS MessageId`.
-   - Status changes from **`Pending`** to **`Backed Up`**.
-   - In AWS S3 Console, confirm `output/Patient_Report_001.pdf` exists in `medivault-backup-<unique-id>` with a real **Version ID**.
-   - Confirm your email inbox received **`MediVault Backup Report: Success`** from Amazon SNS.
-   - Check **Backup History** in MediVault and CloudWatch Logs (`/aws/lambda/AutomatedBackupFunction`).
-
-### Test 2: Negative Test — File Size &gt; 2 MB Rejection (Client + Server)
-1. **Frontend Validation Check:**
-   - In **Hospital Files**, select or drop any file larger than **2.00 MB** (e.g., a 2.5 MB PDF).
-   - **Verify:** MediVault immediately blocks submission, marks the size badge red, and displays the exact message:
-     > *The file size is too large; it cannot be uploaded. Please reduce your file size to under 2 MB.*
-2. **Backend HTTP 413 Server-Side Check:**
-   - Run the following PowerShell snippet (replacing `<API_URL>` with your API Gateway Invoke URL) to prove `MediVaultApiFunction` rejects oversized payloads even when bypassing the browser:
+### Part A: Doctor Workflow & Negative Testing
+1. Verify the bottom Workspace Role switcher defaults to **Doctor** (`Dr. Clinical Mode`).
+2. **RBAC Check:** Confirm **Backup Management**, **Backup History**, **Restore Files**, and **System Settings** are completely hidden from the sidebar.
+3. Open **Patients &rarr; + New Patient**, enter a fictional profile (e.g., `Aarav Sharma`, `9876543210`, `Cardiology`), and save. Verify `input/patients/PAT-1001.json` is auto-saved in Source S3.
+4. Open **Prescriptions**, select `PAT-1001`, enter Doctor `Dr. Meera Iyer`, Diagnosis, and at least one Medication, and click **Save Prescription to Source S3**. Verify `input/prescriptions/PAT-1001/RX-2001.json` is created.
+5. Open **Medical Records**, select `PAT-1001`, and upload a valid `< 2 MB` document (e.g., `Lab_Report_023.pdf`). Verify `input/records/PAT-1001/Lab_Report_023.pdf` is created.
+6. **Negative Test (&gt; 2 MB):** Select a file larger than `2.00 MB` in **Medical Records** and verify immediate rejection with:
+   > *The file size is too large; it cannot be uploaded. Please reduce your file size to under 2 MB.*
+   - Optional direct server check in PowerShell (proving Lambda enforces `413` + `403` RBAC):
    ```powershell
-   $oversizeBytes = New-Object byte[] (2MB + 1024)
-   $body = @{
-     fileName    = "oversize_test_report.pdf"
-     department  = "Radiology"
-     uploadedBy  = "Faculty Reviewer"
-     notes       = "Negative validation check"
-     contentType = "application/pdf"
-     fileContent = [Convert]::ToBase64String($oversizeBytes)
-   } | ConvertTo-Json
-
+   # Verify HTTP 403 when Doctor calls Admin /backup
    try {
-     Invoke-RestMethod -Method Post -Uri "<API_URL>/upload" -ContentType "application/json" -Body $body
-   } catch {
-     $_.Exception.Response.StatusCode.value__
-     $reader = New-Object System.IO.StreamReader($_.Exception.Response.GetResponseStream())
-     $reader.ReadToEnd()
-   }
+     Invoke-RestMethod -Method Post -Uri "<API_URL>/backup" -Headers @{"X-User-Role"="doctor"} -Body "{}" -ContentType "application/json"
+   } catch { $_.Exception.Response.StatusCode.value__ }
    ```
-   - **Verify:** API Gateway returns **HTTP `413`** with `"The file size is too large; it cannot be uploaded. Please reduce your file size to under 2 MB."` and nothing is written to Source S3.
 
-### Test 3: S3 Versioning &amp; Disaster Recovery Test
-1. Upload a second updated copy of `Patient_Report_001.pdf` (under 2 MB) in **Hospital Files** and click **Backup Now**.
-2. Open **AWS Console &rarr; S3 &rarr; `medivault-source-<unique-id>` &rarr; `input/`** and delete `Patient_Report_001.pdf`.
-3. Refresh MediVault and open **Restore Files**.
-4. **Verify:** `Patient_Report_001.pdf` appears under **Backed-Up Documents** tagged **`Deleted from Source (Retained)`**.
-5. Click **View Versions** to load real S3 Version IDs (`GET /versions`), select the **previous** (earlier) version, and click **Restore Selected Version** (`POST /restore`).
-6. **Verify:**
-   - The earlier version is copied back into `medivault-source-<unique-id>/input/Patient_Report_001.pdf`.
-   - Your inbox receives the **`MediVault File Restored`** SNS notification email.
-   - **Backup History** logs the **`Restored`** audit entry with its `SNS MessageId`.
+### Part B: Administrator Backup, Versioning & Disaster Recovery
+1. Click **Admin** in the bottom role switcher (`Hospital Administrator`).
+2. Open **Backup Management** and observe `patients/PAT-1001.json`, `prescriptions/PAT-1001/RX-2001.json`, and `records/PAT-1001/Lab_Report_023.pdf` all listed as **`Pending`** in Source S3 (`input/`).
+3. Click **Backup Now**.
+4. **Verify:**
+   - All 3 asset types replicate to Backup S3 (`output/`) and flip to **`Backed Up`**.
+   - Your email receives **`MediVault Backup Report: Success`** from Amazon SNS.
+   - **Backup History** logs the `Manual` `Success` entry with its real `SNS MessageId`.
+5. **Versioning & Disaster Recovery Test:**
+   - Update prescription `RX-2001` (or edit/delete `PAT-1001` as Admin) and click **Backup Now** (or wait 5 minutes for EventBridge).
+   - If you deleted `PAT-1001` from Source S3, open **Restore Files** and observe `patients/PAT-1001.json` marked **`Deleted from Source (Retained)`**.
+   - Click **View Versions**, choose an earlier S3 Version ID, and click **Restore Version**.
+   - Confirm **`MediVault Data Restored`** arrives via SNS email, the patient/prescription is restored back into Source S3 (`input/`), and **Patients** / **Prescriptions** immediately displays the recovered data.
