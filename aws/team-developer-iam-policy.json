@@ -2,7 +2,7 @@
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "MediVaultConsoleListDiscovery",
+      "Sid": "ConsoleRead",
       "Effect": "Allow",
       "Action": [
         "s3:ListAllMyBuckets",
@@ -31,7 +31,7 @@
       "Resource": "*"
     },
     {
-      "Sid": "MediVaultS3BucketManagement",
+      "Sid": "S3Buckets",
       "Effect": "Allow",
       "Action": [
         "s3:CreateBucket",
@@ -55,7 +55,7 @@
       "Resource": "arn:aws:s3:::medivault-*"
     },
     {
-      "Sid": "MediVaultS3ObjectManagement",
+      "Sid": "S3Objects",
       "Effect": "Allow",
       "Action": [
         "s3:GetObject",
@@ -69,7 +69,7 @@
       "Resource": "arn:aws:s3:::medivault-*/*"
     },
     {
-      "Sid": "MediVaultLambdaManagement",
+      "Sid": "LambdaAdmin",
       "Effect": "Allow",
       "Action": [
         "lambda:CreateFunction",
@@ -88,12 +88,11 @@
       ],
       "Resource": [
         "arn:aws:lambda:eu-north-1:337664200394:function:AutomatedBackupFunction",
-        "arn:aws:lambda:eu-north-1:337664200394:function:MediVaultApiFunction",
         "arn:aws:lambda:eu-north-1:337664200394:function:MediVault*"
       ]
     },
     {
-      "Sid": "MediVaultSnsManagement",
+      "Sid": "SnsAdmin",
       "Effect": "Allow",
       "Action": [
         "sns:CreateTopic",
@@ -114,7 +113,7 @@
       ]
     },
     {
-      "Sid": "MediVaultEventBridgeManagement",
+      "Sid": "EventBridgeAdmin",
       "Effect": "Allow",
       "Action": [
         "events:PutRule",
@@ -130,7 +129,7 @@
       "Resource": "arn:aws:events:eu-north-1:337664200394:rule/MediVault*"
     },
     {
-      "Sid": "MediVaultApiGatewayManagement",
+      "Sid": "ApiGwAdmin",
       "Effect": "Allow",
       "Action": [
         "apigateway:GET",
@@ -149,7 +148,7 @@
       ]
     },
     {
-      "Sid": "MediVaultCloudWatchLogsTroubleshooting",
+      "Sid": "LogsRead",
       "Effect": "Allow",
       "Action": [
         "logs:DescribeLogStreams",
@@ -165,7 +164,7 @@
       ]
     },
     {
-      "Sid": "MediVaultScopedExecutionPolicyAdmin",
+      "Sid": "IamPolicies",
       "Effect": "Allow",
       "Action": [
         "iam:CreatePolicy",
@@ -177,11 +176,12 @@
       ],
       "Resource": [
         "arn:aws:iam::337664200394:policy/MediVault*",
-        "arn:aws:iam::337664200394:policy/medivault*"
+        "arn:aws:iam::337664200394:policy/medivault*",
+        "arn:aws:iam::337664200394:policy/service-role/Amazon_EventBridge_*"
       ]
     },
     {
-      "Sid": "MediVaultScopedRoleAdmin",
+      "Sid": "IamRoles",
       "Effect": "Allow",
       "Action": [
         "iam:CreateRole",
@@ -196,31 +196,33 @@
         "arn:aws:iam::337664200394:role/medivault*",
         "arn:aws:iam::337664200394:role/service-role/MediVault*",
         "arn:aws:iam::337664200394:role/service-role/AutomatedBackupFunction*",
-        "arn:aws:iam::337664200394:role/service-role/AWS_Events_Invoke_*"
+        "arn:aws:iam::337664200394:role/service-role/Amazon_EventBridge_*"
       ]
     },
     {
-      "Sid": "MediVaultScopedAttachPolicy",
+      "Sid": "IamAttachPolicy",
       "Effect": "Allow",
       "Action": "iam:AttachRolePolicy",
       "Resource": [
         "arn:aws:iam::337664200394:role/MediVault*",
         "arn:aws:iam::337664200394:role/medivault*",
         "arn:aws:iam::337664200394:role/service-role/MediVault*",
-        "arn:aws:iam::337664200394:role/service-role/AutomatedBackupFunction*"
+        "arn:aws:iam::337664200394:role/service-role/AutomatedBackupFunction*",
+        "arn:aws:iam::337664200394:role/service-role/Amazon_EventBridge_*"
       ],
       "Condition": {
         "ArnLike": {
           "iam:PolicyARN": [
             "arn:aws:iam::337664200394:policy/MediVault*",
             "arn:aws:iam::337664200394:policy/medivault*",
+            "arn:aws:iam::337664200394:policy/service-role/Amazon_EventBridge_*",
             "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
           ]
         }
       }
     },
     {
-      "Sid": "MediVaultScopedPassRole",
+      "Sid": "IamPassRole",
       "Effect": "Allow",
       "Action": "iam:PassRole",
       "Resource": [
@@ -228,7 +230,7 @@
         "arn:aws:iam::337664200394:role/medivault*",
         "arn:aws:iam::337664200394:role/service-role/MediVault*",
         "arn:aws:iam::337664200394:role/service-role/AutomatedBackupFunction*",
-        "arn:aws:iam::337664200394:role/service-role/AWS_Events_Invoke_*"
+        "arn:aws:iam::337664200394:role/service-role/Amazon_EventBridge_*"
       ],
       "Condition": {
         "StringEquals": {
@@ -240,7 +242,7 @@
       }
     },
     {
-      "Sid": "DenyBillingAccountAndPrivilegeEscalation",
+      "Sid": "DenyEscalation",
       "Effect": "Deny",
       "Action": [
         "aws-portal:*",
@@ -263,7 +265,7 @@
       "Resource": "*"
     },
     {
-      "Sid": "ProtectTeamDeveloperPolicyFromSelfModification",
+      "Sid": "ProtectSelf",
       "Effect": "Deny",
       "Action": [
         "iam:CreatePolicyVersion",
