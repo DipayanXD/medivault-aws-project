@@ -12,7 +12,7 @@ S3 bucket names must be globally unique across AWS (include your initials or rol
 
 ### 1A. Source S3 Bucket (Private + Versioning Enabled)
 1. Open **AWS Console &rarr; Amazon S3 &rarr; Create bucket**.
-2. **Bucket name:** e.g., `medivault-source-<unique-id>`
+2. **Bucket name:** `medivault-source-148`
 3. **AWS Region:** Choose your region.
 4. **Block Public Access settings:** Keep **Block *all* public access** checked (**ON**).
 5. **Bucket Versioning:** Select **Enable**.
@@ -20,7 +20,7 @@ S3 bucket names must be globally unique across AWS (include your initials or rol
 
 ### 1B. Backup S3 Bucket (Private + Versioning Enabled)
 1. Click **Create bucket**.
-2. **Bucket name:** e.g., `medivault-backup-<unique-id>`
+2. **Bucket name:** `medivault-backup`
 3. **AWS Region:** Same region as Step 1A.
 4. **Block Public Access settings:** Keep **Block *all* public access** checked (**ON**).
 5. **Bucket Versioning:** Select **Enable**.
@@ -28,16 +28,16 @@ S3 bucket names must be globally unique across AWS (include your initials or rol
 
 ### 1C. Frontend Static Hosting Bucket (Public Read Only)
 1. Click **Create bucket**.
-2. **Bucket name:** e.g., `medivault-web-<unique-id>`
+2. **Bucket name:** `medivault-web`
 3. **AWS Region:** Same region as Step 1A.
 4. **Block Public Access settings:** **Uncheck** *Block all public access* and check the acknowledgement box (strictly for the static website hosting bucket; Source and Backup buckets remain private).
 5. Click **Create bucket**.
-6. Open `medivault-web-<unique-id>` &rarr; **Properties &rarr; Static website hosting &rarr; Edit**:
+6. Open `medivault-web` &rarr; **Properties &rarr; Static website hosting &rarr; Edit**:
    - **Static website hosting:** `Enable`
    - **Hosting type:** `Host a static website`
    - **Index document:** `index.html`
-   - Save and copy the **Bucket website endpoint** URL (e.g., `http://medivault-web-<unique-id>.s3-website.ap-south-1.amazonaws.com`).
-7. Open **Permissions &rarr; Bucket policy &rarr; Edit**, paste `aws/s3-frontend-policy.json` with `YOUR-FRONTEND-BUCKET-NAME` replaced by `medivault-web-<unique-id>`, and click **Save changes**.
+   - Save and copy the **Bucket website endpoint** URL (e.g., `http://medivault-web.s3-website.ap-south-1.amazonaws.com`).
+7. Open **Permissions &rarr; Bucket policy &rarr; Edit**, paste `aws/s3-frontend-policy.json` (already configured for `arn:aws:s3:::medivault-web/*`), and click **Save changes**.
 
 ---
 
@@ -58,9 +58,7 @@ S3 bucket names must be globally unique across AWS (include your initials or rol
 ## Step 3 — Create Least-Privilege IAM Policy & Role
 
 1. Open **AWS Console &rarr; IAM &rarr; Policies &rarr; Create policy &rarr; JSON**.
-2. Paste `aws/iam-policy.json` and replace:
-   - `YOUR-SOURCE-BUCKET-NAME` &rarr; `medivault-source-<unique-id>`
-   - `YOUR-BACKUP-BUCKET-NAME` &rarr; `medivault-backup-<unique-id>`
+2. Paste `aws/iam-policy.json` (the 3 S3 bucket ARNs are already populated with `medivault-source-148` and `medivault-backup`) and replace:
    - `YOUR-AWS-REGION` &rarr; e.g., `ap-south-1`
    - `YOUR-AWS-ACCOUNT-ID` &rarr; your 12-digit AWS Account ID
    *(Note: `s3:DeleteObject` is scoped strictly to the Source bucket so Backup S3 remains protected against deletion.)*
@@ -87,8 +85,8 @@ S3 bucket names must be globally unique across AWS (include your initials or rol
 
    | Key | Value |
    | --- | --- |
-   | `SOURCE_BUCKET` | `medivault-source-<unique-id>` |
-   | `BACKUP_BUCKET` | `medivault-backup-<unique-id>` |
+   | `SOURCE_BUCKET` | `medivault-source-148` |
+   | `BACKUP_BUCKET` | `medivault-backup` |
    | `SNS_TOPIC_ARN` | `<BackupAlerts Topic ARN>` |
    | `SOURCE_PREFIX` | `input/` |
    | `BACKUP_PREFIX` | `output/` |
@@ -107,8 +105,8 @@ S3 bucket names must be globally unique across AWS (include your initials or rol
 
    | Key | Value |
    | --- | --- |
-   | `SOURCE_BUCKET` | `medivault-source-<unique-id>` |
-   | `BACKUP_BUCKET` | `medivault-backup-<unique-id>` |
+   | `SOURCE_BUCKET` | `medivault-source-148` |
+   | `BACKUP_BUCKET` | `medivault-backup` |
    | `SNS_TOPIC_ARN` | `<BackupAlerts Topic ARN>` |
    | `SOURCE_PREFIX` | `input/` |
    | `BACKUP_PREFIX` | `output/` |
@@ -171,7 +169,7 @@ S3 bucket names must be globally unique across AWS (include your initials or rol
    ```javascript
    const API_BASE_URL = "https://abc123xyz.execute-api.ap-south-1.amazonaws.com";
    ```
-3. Upload `frontend/index.html`, `frontend/styles.css`, and `frontend/app.js` directly to the **root** of `medivault-web-<unique-id>`.
+3. Upload `frontend/index.html`, `frontend/styles.css`, and `frontend/app.js` directly to the **root** of `medivault-web`.
 4. Open your S3 **Bucket website endpoint** URL and verify the topbar AWS pill turns green (**Connected**).
 
 ---

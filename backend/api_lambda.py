@@ -1385,8 +1385,8 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     if method == "OPTIONS":
         return _response(200, {"ok": True})
 
-    source_bucket = os.environ.get("SOURCE_BUCKET", "").strip()
-    backup_bucket = os.environ.get("BACKUP_BUCKET", "").strip()
+    source_bucket = os.environ.get("SOURCE_BUCKET", "medivault-source-148").strip()
+    backup_bucket = os.environ.get("BACKUP_BUCKET", "medivault-backup").strip()
     sns_topic_arn = os.environ.get("SNS_TOPIC_ARN", "").strip()
     source_prefix = _normalize_prefix(os.environ.get("SOURCE_PREFIX"), "input/")
     backup_prefix = _normalize_prefix(os.environ.get("BACKUP_PREFIX"), "output/")
