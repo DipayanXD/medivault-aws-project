@@ -5,7 +5,7 @@
  */
 
 // Paste your deployed Amazon API Gateway HTTP API Invoke URL here (no trailing slash):
-const API_BASE_URL = "https://v5zi1c3ay8.execute-api.eu-north-1.amazonaws.com/health";
+const API_BASE_URL = "https://v5zi1c3ay8.execute-api.eu-north-1.amazonaws.com";
 
 const MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024; // 2,097,152 bytes (strictly 2 MB)
 const ALLOWED_EXTENSIONS = [".pdf", ".png", ".jpg", ".jpeg", ".txt", ".docx", ".xlsx"];
