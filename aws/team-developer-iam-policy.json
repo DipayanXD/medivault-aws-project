@@ -52,12 +52,7 @@
         "s3:GetBucketCORS",
         "s3:PutBucketCORS"
       ],
-      "Resource": [
-        "arn:aws:s3:::medivault-source-148",
-        "arn:aws:s3:::medivault-backup",
-        "arn:aws:s3:::medivault-web",
-        "arn:aws:s3:::medivault-*"
-      ]
+      "Resource": "arn:aws:s3:::medivault-*"
     },
     {
       "Sid": "MediVaultS3ObjectManagement",
@@ -71,12 +66,7 @@
         "s3:ListMultipartUploadParts",
         "s3:AbortMultipartUpload"
       ],
-      "Resource": [
-        "arn:aws:s3:::medivault-source-148/*",
-        "arn:aws:s3:::medivault-backup/*",
-        "arn:aws:s3:::medivault-web/*",
-        "arn:aws:s3:::medivault-*/*"
-      ]
+      "Resource": "arn:aws:s3:::medivault-*/*"
     },
     {
       "Sid": "MediVaultLambdaManagement",
@@ -171,7 +161,6 @@
       ],
       "Resource": [
         "arn:aws:logs:eu-north-1:337664200394:log-group:/aws/lambda/AutomatedBackupFunction:*",
-        "arn:aws:logs:eu-north-1:337664200394:log-group:/aws/lambda/MediVaultApiFunction:*",
         "arn:aws:logs:eu-north-1:337664200394:log-group:/aws/lambda/MediVault*:*"
       ]
     },
@@ -186,7 +175,10 @@
         "iam:DeletePolicy",
         "iam:TagPolicy"
       ],
-      "Resource": "arn:aws:iam::337664200394:policy/MediVault*"
+      "Resource": [
+        "arn:aws:iam::337664200394:policy/MediVault*",
+        "arn:aws:iam::337664200394:policy/medivault*"
+      ]
     },
     {
       "Sid": "MediVaultScopedRoleAdmin",
@@ -199,17 +191,29 @@
         "iam:DetachRolePolicy",
         "iam:TagRole"
       ],
-      "Resource": "arn:aws:iam::337664200394:role/MediVault*"
+      "Resource": [
+        "arn:aws:iam::337664200394:role/MediVault*",
+        "arn:aws:iam::337664200394:role/medivault*",
+        "arn:aws:iam::337664200394:role/service-role/MediVault*",
+        "arn:aws:iam::337664200394:role/service-role/AutomatedBackupFunction*",
+        "arn:aws:iam::337664200394:role/service-role/AWS_Events_Invoke_*"
+      ]
     },
     {
       "Sid": "MediVaultScopedAttachPolicy",
       "Effect": "Allow",
       "Action": "iam:AttachRolePolicy",
-      "Resource": "arn:aws:iam::337664200394:role/MediVault*",
+      "Resource": [
+        "arn:aws:iam::337664200394:role/MediVault*",
+        "arn:aws:iam::337664200394:role/medivault*",
+        "arn:aws:iam::337664200394:role/service-role/MediVault*",
+        "arn:aws:iam::337664200394:role/service-role/AutomatedBackupFunction*"
+      ],
       "Condition": {
         "ArnLike": {
           "iam:PolicyARN": [
             "arn:aws:iam::337664200394:policy/MediVault*",
+            "arn:aws:iam::337664200394:policy/medivault*",
             "arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole"
           ]
         }
@@ -220,8 +224,11 @@
       "Effect": "Allow",
       "Action": "iam:PassRole",
       "Resource": [
-        "arn:aws:iam::337664200394:role/MediVaultLambdaRole",
-        "arn:aws:iam::337664200394:role/MediVault*"
+        "arn:aws:iam::337664200394:role/MediVault*",
+        "arn:aws:iam::337664200394:role/medivault*",
+        "arn:aws:iam::337664200394:role/service-role/MediVault*",
+        "arn:aws:iam::337664200394:role/service-role/AutomatedBackupFunction*",
+        "arn:aws:iam::337664200394:role/service-role/AWS_Events_Invoke_*"
       ],
       "Condition": {
         "StringEquals": {
