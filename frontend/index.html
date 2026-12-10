@@ -1,0 +1,760 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MediVault — Hospital Data Backup &amp; Recovery System</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="app-shell" id="appShell">
+    <!-- Mobile Drawer Backdrop -->
+    <div class="sidebar-backdrop" id="sidebarBackdrop" aria-hidden="true"></div>
+
+    <!-- Collapsible Sidebar Navigation -->
+    <aside class="sidebar" id="sidebar" aria-label="Primary Navigation">
+      <div class="sidebar-header">
+        <a href="#dashboard" class="brand" data-nav="dashboard">
+          <span class="brand-logo" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 2.5 4.5 5.7v5.6c0 5 3.2 9.4 7.5 10.7 4.3-1.3 7.5-5.7 7.5-10.7V5.7L12 2.5Z"></path>
+              <path d="M12 8.2v6.6"></path>
+              <path d="M8.7 11.5h6.6"></path>
+            </svg>
+          </span>
+          <span class="brand-text">
+            <span class="brand-name">MediVault</span>
+            <span class="brand-subtitle">Backup &amp; Recovery</span>
+          </span>
+        </a>
+        <button
+          type="button"
+          class="icon-btn sidebar-collapse-btn"
+          id="sidebarCollapseBtn"
+          aria-label="Toggle sidebar width"
+          title="Collapse sidebar"
+        >
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M15 18l-6-6 6-6"></path>
+          </svg>
+        </button>
+        <button
+          type="button"
+          class="icon-btn sidebar-close-btn"
+          id="sidebarCloseBtn"
+          aria-label="Close navigation menu"
+        >
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 6 6 18"></path>
+            <path d="m6 6 12 12"></path>
+          </svg>
+        </button>
+      </div>
+
+      <nav class="sidebar-nav" aria-label="MediVault Sections">
+        <button type="button" class="nav-item active" data-view="dashboard">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="3" width="7" height="9" rx="1.5"></rect>
+            <rect x="14" y="3" width="7" height="5" rx="1.5"></rect>
+            <rect x="14" y="12" width="7" height="9" rx="1.5"></rect>
+            <rect x="3" y="16" width="7" height="5" rx="1.5"></rect>
+          </svg>
+          <span class="nav-label">Dashboard</span>
+        </button>
+
+        <button type="button" class="nav-item" data-view="files">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2Z"></path>
+            <polyline points="14 2 14 8 20 8"></polyline>
+            <line x1="8" y1="13" x2="16" y2="13"></line>
+            <line x1="8" y1="17" x2="13" y2="17"></line>
+          </svg>
+          <span class="nav-label">Hospital Files</span>
+        </button>
+
+        <button type="button" class="nav-item" data-view="backup">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+            <polyline points="17 8 12 3 7 8"></polyline>
+            <line x1="12" y1="3" x2="12" y2="15"></line>
+          </svg>
+          <span class="nav-label">Backup Management</span>
+        </button>
+
+        <button type="button" class="nav-item" data-view="history">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 12a9 9 0 1 0 3-6.7L3 8"></path>
+            <path d="M3 3v5h5"></path>
+            <path d="M12 7v5l3 2"></path>
+          </svg>
+          <span class="nav-label">Backup History</span>
+        </button>
+
+        <button type="button" class="nav-item" data-view="restore">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polyline points="1 4 1 10 7 10"></polyline>
+            <path d="M3.51 15a9 9 0 1 0 2.13-9.36L1 10"></path>
+          </svg>
+          <span class="nav-label">Restore Files</span>
+        </button>
+
+        <button type="button" class="nav-item" data-view="settings">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle>
+            <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.77 1.02 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"></path>
+          </svg>
+          <span class="nav-label">Settings</span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="aws-status-pill" id="awsStatusPill" data-state="unconfigured">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span class="status-text" id="awsStatusText">Setup Required</span>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="main-wrapper">
+      <!-- Top Header Bar -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <button
+            type="button"
+            class="icon-btn mobile-menu-btn"
+            id="mobileMenuBtn"
+            aria-label="Open navigation menu"
+          >
+            <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="3" y1="6" x2="21" y2="6"></line>
+              <line x1="3" y1="12" x2="21" y2="12"></line>
+              <line x1="3" y1="18" x2="21" y2="18"></line>
+            </svg>
+          </button>
+          <div>
+            <h1 class="page-title" id="pageTitle">Dashboard</h1>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <div class="search-box">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="8"></circle>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+            </svg>
+            <input
+              type="search"
+              id="globalSearchInput"
+              placeholder="Search files, departments, or logs..."
+              aria-label="Search hospital files and backup logs"
+            >
+          </div>
+
+          <div class="notification-anchor">
+            <button
+              type="button"
+              class="icon-btn notification-btn"
+              id="notificationToggleBtn"
+              aria-label="Toggle session notifications"
+              aria-expanded="false"
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"></path>
+                <path d="M13.73 21a2 2 0 0 1-3.46 0"></path>
+              </svg>
+              <span class="notification-count hidden" id="notificationCount">0</span>
+            </button>
+
+            <div class="notification-drawer hidden" id="notificationDrawer" role="region" aria-label="Session Activity Notifications">
+              <div class="notification-drawer-head">
+                <span>Session Events</span>
+                <button type="button" class="text-btn" id="clearNotificationsBtn">Clear</button>
+              </div>
+              <ul class="notification-list" id="notificationList">
+                <li class="notification-empty">No session events recorded yet.</li>
+              </ul>
+            </div>
+          </div>
+
+          <div class="profile-chip">
+            <span class="profile-avatar" aria-hidden="true">HA</span>
+            <span class="profile-meta">
+              <span class="profile-name">Hospital Administrator</span>
+              <span class="profile-role">AWS Backup Operator</span>
+            </span>
+          </div>
+        </div>
+      </header>
+
+      <!-- Main Content Views -->
+      <main class="content-area">
+        <!-- Honest Unconfigured Setup Banner (shown only when API_BASE_URL is placeholder) -->
+        <section class="setup-notice hidden" id="setupNoticeBanner" aria-live="polite">
+          <div class="setup-notice-icon" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"></circle>
+              <line x1="12" y1="8" x2="12" y2="12"></line>
+              <line x1="12" y1="16" x2="12.01" y2="16"></line>
+            </svg>
+          </div>
+          <div class="setup-notice-body">
+            <strong>AWS Backend Not Connected Yet</strong>
+            <p id="setupNoticeMessage">
+              Update <code>API_BASE_URL</code> in <code>frontend/app.js</code> (line 8) with your deployed Amazon API Gateway Invoke URL to enable live S3 uploads, automated backups, versioned restores, and SNS email alerts. Client-side 2 MB validation remains active for testing.
+            </p>
+          </div>
+        </section>
+
+        <!-- Error Banner (shown when API is configured but unreachable) -->
+        <section class="alert-banner alert-error hidden" id="connectionErrorBanner" aria-live="polite">
+          <div>
+            <strong>AWS API Connection Issue</strong>
+            <p id="connectionErrorMessage"></p>
+          </div>
+          <button type="button" class="btn btn-secondary btn-sm" id="retryConnectionBtn">Retry</button>
+        </section>
+
+        <!-- VIEW 1: DASHBOARD -->
+        <section class="view active" id="view-dashboard" aria-label="Dashboard Overview">
+          <div class="kpi-grid">
+            <article class="kpi-card">
+              <div class="kpi-label">Total Files Stored</div>
+              <div class="kpi-value" id="kpiTotalFiles">0</div>
+              <div class="kpi-sub" id="kpiTotalFilesSub">Awaiting AWS sync</div>
+            </article>
+            <article class="kpi-card">
+              <div class="kpi-label">Storage Used</div>
+              <div class="kpi-value" id="kpiStorageUsed">0 B</div>
+              <div class="kpi-sub" id="kpiStorageUsedSub">Source + Backup S3</div>
+            </article>
+            <article class="kpi-card">
+              <div class="kpi-label">Last Successful Backup</div>
+              <div class="kpi-value kpi-value-sm" id="kpiLastBackup">Never</div>
+              <div class="kpi-sub" id="kpiLastBackupSub">No completed run yet</div>
+            </article>
+            <article class="kpi-card">
+              <div class="kpi-label">Next Scheduled Backup</div>
+              <div class="kpi-value kpi-value-sm" id="kpiNextBackup">Unscheduled</div>
+              <div class="kpi-sub" id="kpiNextBackupSub">EventBridge schedule</div>
+            </article>
+          </div>
+
+          <div class="card backup-status-card">
+            <div class="card-header">
+              <div>
+                <div class="eyebrow">Automated Replication Pipeline</div>
+                <h2 class="card-title">Backup Status &amp; Manual Trigger</h2>
+              </div>
+              <span class="status-pill pill-neutral" id="dashboardSystemBadge">Setup Required</span>
+            </div>
+
+            <div class="status-meta-grid">
+              <div class="meta-item">
+                <span class="meta-label">Replication Path</span>
+                <span class="meta-value mono" id="dashboardBucketPath">input/ &rarr; output/</span>
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">Sync Summary</span>
+                <span class="meta-value" id="dashboardSyncSummary">0 backed up &bull; 0 pending</span>
+              </div>
+              <div class="meta-item">
+                <span class="meta-label">Active Schedule</span>
+                <span class="meta-value" id="dashboardScheduleLabel">Every 5 Minutes (Testing)</span>
+              </div>
+            </div>
+
+            <div class="card-actions-row">
+              <button type="button" class="btn btn-primary" id="dashboardBackupNowBtn">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                  <polyline points="17 8 12 3 7 8"></polyline>
+                  <line x1="12" y1="3" x2="12" y2="15"></line>
+                </svg>
+                <span>Backup Now</span>
+              </button>
+              <button type="button" class="btn btn-secondary" id="dashboardRefreshBtn">Refresh Live S3</button>
+              <div class="inline-feedback hidden" id="dashboardBackupFeedback" aria-live="polite"></div>
+            </div>
+          </div>
+
+          <div class="two-col-grid">
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Recent Hospital Documents</h2>
+                  <p class="card-subtitle">Latest files tracked in Source S3 (<code>input/</code>)</p>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" data-jump="files">View All</button>
+              </div>
+              <div class="table-scroll">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>File Name</th>
+                      <th>Department</th>
+                      <th>Type</th>
+                      <th>Upload Date</th>
+                      <th>Backup Status</th>
+                    </tr>
+                  </thead>
+                  <tbody id="recentFilesTableBody">
+                    <tr>
+                      <td colspan="5" class="empty-cell">Connect API Gateway to view live Source S3 documents.</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Recent Backup Activity</h2>
+                  <p class="card-subtitle">Chronological feed from <code>backup-history.json</code></p>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" data-jump="history">Full Log</button>
+              </div>
+              <ul class="activity-timeline" id="recentActivityTimeline">
+                <li class="timeline-empty">No backup or restore events recorded yet.</li>
+              </ul>
+            </article>
+          </div>
+        </section>
+
+        <!-- VIEW 2: HOSPITAL FILES -->
+        <section class="view" id="view-files" aria-label="Hospital Files Management">
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <div class="eyebrow">Source S3 Intake (input/)</div>
+                <h2 class="card-title">Upload Hospital Document</h2>
+                <p class="card-subtitle">Use fictional document names only (e.g., <code>Patient_Report_001.pdf</code>, <code>Lab_Report_023.pdf</code>, <code>Billing_Record_012.xlsx</code>). Maximum size: <strong>2.00 MB</strong>.</p>
+              </div>
+            </div>
+
+            <form id="uploadForm" class="upload-form" novalidate>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="uploadDepartment">Department</label>
+                  <select id="uploadDepartment" required>
+                    <option value="Radiology">Radiology</option>
+                    <option value="Pathology / Lab">Pathology / Lab</option>
+                    <option value="Cardiology">Cardiology</option>
+                    <option value="Billing & Accounts">Billing &amp; Accounts</option>
+                    <option value="Pharmacy">Pharmacy</option>
+                    <option value="Administration">Administration</option>
+                  </select>
+                </div>
+
+                <div class="field">
+                  <label for="uploadedByInput">Uploaded By</label>
+                  <input type="text" id="uploadedByInput" value="Hospital Administrator" maxlength="100" required>
+                </div>
+
+                <div class="field field-wide">
+                  <label for="uploadNotesInput">Optional Notes</label>
+                  <input
+                    type="text"
+                    id="uploadNotesInput"
+                    placeholder="e.g., Archive copy for Patient_Report_001.pdf (no real PHI)"
+                    maxlength="200"
+                  >
+                </div>
+              </div>
+
+              <div class="dropzone" id="fileDropzone" tabindex="0" role="button" aria-label="Choose or drop hospital document to upload">
+                <input type="file" id="fileInput" class="sr-only">
+                <div class="dropzone-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" width="26" height="26" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
+                    <polyline points="17 8 12 3 7 8"></polyline>
+                    <line x1="12" y1="3" x2="12" y2="15"></line>
+                  </svg>
+                </div>
+                <p class="dropzone-title">Drag and drop a hospital document here, or <span class="dropzone-browse">browse files</span></p>
+                <p class="dropzone-hint">Allowed formats: PDF, PNG, JPG, JPEG, TXT, DOCX, XLSX, CSV &bull; Strict limit: 2.00 MB (2,097,152 bytes)</p>
+              </div>
+
+              <div class="selected-file-bar hidden" id="selectedFileBar">
+                <div class="selected-file-info">
+                  <span class="selected-file-name mono" id="selectedFileName"></span>
+                  <span class="size-badge" id="selectedFileSizeBadge"></span>
+                </div>
+                <button type="button" class="btn btn-ghost btn-sm" id="removeSelectedFileBtn">Remove</button>
+              </div>
+
+              <div class="inline-banner hidden" id="uploadValidationBanner" role="alert"></div>
+
+              <div class="form-actions">
+                <button type="submit" class="btn btn-primary" id="uploadSubmitBtn" disabled>Upload to Source S3</button>
+              </div>
+            </form>
+          </article>
+
+          <article class="card">
+            <div class="card-header card-header-wrap">
+              <div>
+                <h2 class="card-title">All Hospital Files</h2>
+                <p class="card-subtitle">Live directory synced between Source S3 (<code>input/</code>) and Backup S3 (<code>output/</code>)</p>
+              </div>
+              <div class="filter-bar">
+                <select id="filterDepartment" aria-label="Filter by department">
+                  <option value="all">All Departments</option>
+                  <option value="Radiology">Radiology</option>
+                  <option value="Pathology / Lab">Pathology / Lab</option>
+                  <option value="Cardiology">Cardiology</option>
+                  <option value="Billing & Accounts">Billing &amp; Accounts</option>
+                  <option value="Pharmacy">Pharmacy</option>
+                  <option value="Administration">Administration</option>
+                  <option value="General">General</option>
+                </select>
+                <select id="filterFileStatus" aria-label="Filter by backup status">
+                  <option value="all">All Statuses</option>
+                  <option value="Backed Up">Backed Up</option>
+                  <option value="Pending">Pending</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>File Name</th>
+                    <th>Department</th>
+                    <th>Type</th>
+                    <th>Size</th>
+                    <th>Uploaded By</th>
+                    <th>Upload Date</th>
+                    <th>Status</th>
+                    <th>Actions</th>
+                  </tr>
+                </thead>
+                <tbody id="allFilesTableBody">
+                  <tr>
+                    <td colspan="8" class="empty-cell">No documents loaded from Source S3 yet.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+
+        <!-- VIEW 3: BACKUP MANAGEMENT -->
+        <section class="view" id="view-backup" aria-label="Backup Management">
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <div class="eyebrow">Serverless Architecture Flow</div>
+                <h2 class="card-title">AWS Automated Backup Pipeline</h2>
+                <p class="card-subtitle">Live telemetry across EventBridge, AWS Lambda, Amazon S3, and Amazon SNS</p>
+              </div>
+            </div>
+
+            <div class="pipeline-flow" id="pipelineFlow">
+              <div class="pipeline-node">
+                <span class="pipeline-tag">Trigger</span>
+                <strong>Amazon EventBridge</strong>
+                <span class="mono pipeline-detail" id="pipeEventBridge">rate(5 minutes)</span>
+                <span class="pipeline-sub" id="pipeEventBridgeState">Rule state: Not configured</span>
+              </div>
+              <div class="pipeline-arrow" aria-hidden="true">&rarr;</div>
+              <div class="pipeline-node">
+                <span class="pipeline-tag">Compute</span>
+                <strong>AWS Lambda</strong>
+                <span class="mono pipeline-detail">AutomatedBackupFunction</span>
+                <span class="pipeline-sub">Python 3.12 + boto3</span>
+              </div>
+              <div class="pipeline-arrow" aria-hidden="true">&rarr;</div>
+              <div class="pipeline-node">
+                <span class="pipeline-tag">Primary</span>
+                <strong>Source S3 (input/)</strong>
+                <span class="mono pipeline-detail" id="pipeSourceBucket">Unconfigured</span>
+                <span class="pipeline-sub" id="pipeSourceStats">0 objects</span>
+              </div>
+              <div class="pipeline-arrow" aria-hidden="true">&rarr;</div>
+              <div class="pipeline-node">
+                <span class="pipeline-tag">Archive</span>
+                <strong>Backup S3 (output/)</strong>
+                <span class="mono pipeline-detail" id="pipeBackupBucket">Unconfigured</span>
+                <span class="pipeline-sub" id="pipeBackupStats">0 objects &bull; Versioned</span>
+              </div>
+              <div class="pipeline-arrow" aria-hidden="true">&rarr;</div>
+              <div class="pipeline-node">
+                <span class="pipeline-tag">Alerts</span>
+                <strong>Amazon SNS</strong>
+                <span class="mono pipeline-detail" id="pipeSnsTopic">BackupAlerts</span>
+                <span class="pipeline-sub" id="pipeSnsStatus">Email notifications</span>
+              </div>
+            </div>
+          </article>
+
+          <div class="two-col-grid">
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Backup Schedule Settings</h2>
+                  <p class="card-subtitle">Updates <code>metadata/settings.json</code> and syncs Amazon EventBridge</p>
+                </div>
+              </div>
+
+              <form id="scheduleForm" class="schedule-form">
+                <div class="schedule-options">
+                  <label class="radio-card">
+                    <input type="radio" name="scheduleFrequency" value="testing_5min" checked>
+                    <div>
+                      <strong>Every 5 Minutes (Testing)</strong>
+                      <span>Uses <code>rate(5 minutes)</code> — recommended during college viva testing.</span>
+                    </div>
+                  </label>
+                  <label class="radio-card">
+                    <input type="radio" name="scheduleFrequency" value="daily">
+                    <div>
+                      <strong>Daily Automated Backup</strong>
+                      <span>Runs once every 24 hours (<code>rate(1 day)</code> or daily UTC cron).</span>
+                    </div>
+                  </label>
+                  <label class="radio-card">
+                    <input type="radio" name="scheduleFrequency" value="weekly">
+                    <div>
+                      <strong>Weekly Automated Backup</strong>
+                      <span>Runs once every 7 days (<code>rate(7 days)</code> or Mondays UTC cron).</span>
+                    </div>
+                  </label>
+                </div>
+
+                <div class="field schedule-time-field" id="scheduleTimeField">
+                  <label for="scheduleTimeUtc">Optional Execution Time (UTC, for Daily / Weekly)</label>
+                  <input type="time" id="scheduleTimeUtc">
+                </div>
+
+                <div class="inline-banner hidden" id="scheduleFeedbackBanner" aria-live="polite"></div>
+
+                <div class="form-actions">
+                  <button type="submit" class="btn btn-primary" id="saveScheduleBtn">Save Schedule</button>
+                </div>
+              </form>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Manual Operations</h2>
+                  <p class="card-subtitle">Run an immediate Lambda backup or poll live S3 bucket inventory</p>
+                </div>
+              </div>
+
+              <div class="manual-ops-body">
+                <p class="muted-text">
+                  Clicking <strong>Run Backup Now</strong> invokes <code>POST /backup</code> on <code>AutomatedBackupFunction</code>, copies all objects from Source S3 (<code>input/</code>) to Backup S3 (<code>output/</code>), updates <code>backup-history.json</code>, and sends an Amazon SNS report.
+                </p>
+                <div class="card-actions-row">
+                  <button type="button" class="btn btn-primary" id="mgmtBackupNowBtn">Run Backup Now</button>
+                  <button type="button" class="btn btn-secondary" id="mgmtRefreshBtn">Refresh Live S3 Status</button>
+                </div>
+                <div class="inline-banner hidden" id="mgmtBackupFeedback" aria-live="polite"></div>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- VIEW 4: BACKUP HISTORY -->
+        <section class="view" id="view-history" aria-label="Backup History">
+          <article class="card">
+            <div class="card-header card-header-wrap">
+              <div>
+                <div class="eyebrow">Audit Log (metadata/backup-history.json)</div>
+                <h2 class="card-title">Backup &amp; Restore Execution History</h2>
+                <p class="card-subtitle">Latest 50 automated, manual, and restore operations stored in Backup S3</p>
+              </div>
+              <div class="filter-bar">
+                <select id="filterHistoryStatus" aria-label="Filter history by status">
+                  <option value="all">All Statuses</option>
+                  <option value="Success">Success</option>
+                  <option value="Failed">Failed</option>
+                  <option value="Restored">Restored</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Timestamp (UTC)</th>
+                    <th>Operation / Trigger</th>
+                    <th>Files Copied</th>
+                    <th>Total Size</th>
+                    <th>Duration</th>
+                    <th>Status</th>
+                    <th>SNS Message ID</th>
+                    <th>Details</th>
+                  </tr>
+                </thead>
+                <tbody id="historyTableBody">
+                  <tr>
+                    <td colspan="8" class="empty-cell">No backup or restore logs recorded yet.</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+
+        <!-- VIEW 5: RESTORE FILES -->
+        <section class="view" id="view-restore" aria-label="Restore Files">
+          <div class="restore-layout">
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <div class="eyebrow">Disaster Recovery (output/ &rarr; input/)</div>
+                  <h2 class="card-title">Backed-Up Documents</h2>
+                  <p class="card-subtitle">Select any document—including files deleted from Source S3—to inspect S3 versions and restore.</p>
+                </div>
+              </div>
+
+              <div class="table-scroll">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>File Name</th>
+                      <th>Department</th>
+                      <th>Size</th>
+                      <th>Source State</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="restoreCandidatesBody">
+                    <tr>
+                      <td colspan="5" class="empty-cell">No backed-up documents available yet.</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <div class="eyebrow">Amazon S3 Object Versioning</div>
+                  <h2 class="card-title" id="versionPanelTitle">S3 Version History</h2>
+                  <p class="card-subtitle" id="versionPanelSubtitle">Choose a document on the left to load its real S3 Version IDs from Backup S3.</p>
+                </div>
+              </div>
+
+              <div class="inline-banner hidden" id="restoreFeedbackBanner" aria-live="polite"></div>
+
+              <div class="table-scroll">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Version ID</th>
+                      <th>Modified (UTC)</th>
+                      <th>Size</th>
+                      <th>Tag</th>
+                      <th>Recover</th>
+                    </tr>
+                  </thead>
+                  <tbody id="versionsTableBody">
+                    <tr>
+                      <td colspan="5" class="empty-cell">Select a file to inspect S3 Version History.</td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+        </section>
+
+        <!-- VIEW 6: SETTINGS -->
+        <section class="view" id="view-settings" aria-label="AWS Environment Diagnostics">
+          <div class="two-col-grid">
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <div class="eyebrow">Live AWS Environment</div>
+                  <h2 class="card-title">Read-Only System Diagnostics</h2>
+                  <p class="card-subtitle">Zero credentials or secrets are ever stored or exposed in browser code.</p>
+                </div>
+              </div>
+
+              <dl class="diagnostics-list" id="diagnosticsList">
+                <div class="diag-row">
+                  <dt>API Gateway Base URL</dt>
+                  <dd class="mono" id="diagApiUrl">Unconfigured placeholder</dd>
+                </div>
+                <div class="diag-row">
+                  <dt>AWS Region</dt>
+                  <dd class="mono" id="diagRegion">—</dd>
+                </div>
+                <div class="diag-row">
+                  <dt>Source S3 Bucket</dt>
+                  <dd class="mono" id="diagSourceBucket">—</dd>
+                </div>
+                <div class="diag-row">
+                  <dt>Source S3 Versioning</dt>
+                  <dd id="diagSourceVersioning">—</dd>
+                </div>
+                <div class="diag-row">
+                  <dt>Backup S3 Bucket</dt>
+                  <dd class="mono" id="diagBackupBucket">—</dd>
+                </div>
+                <div class="diag-row">
+                  <dt>Backup S3 Versioning</dt>
+                  <dd id="diagBackupVersioning">—</dd>
+                </div>
+                <div class="diag-row">
+                  <dt>Active Backup Schedule</dt>
+                  <dd class="mono" id="diagSchedule">—</dd>
+                </div>
+                <div class="diag-row">
+                  <dt>SNS Topic</dt>
+                  <dd class="mono" id="diagSnsTopic">—</dd>
+                </div>
+                <div class="diag-row">
+                  <dt>Upload Size Limit</dt>
+                  <dd class="mono" id="diagMaxUpload">2.00 MB (2,097,152 bytes)</dd>
+                </div>
+              </dl>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <div class="eyebrow">Security &amp; Viva Reference</div>
+                  <h2 class="card-title">IAM &amp; Architecture Summary</h2>
+                </div>
+              </div>
+
+              <div class="info-stack">
+                <div class="info-block">
+                  <h3>Least-Privilege IAM Scope</h3>
+                  <p>Both <code>AutomatedBackupFunction</code> and <code>MediVaultApiFunction</code> assume a single IAM execution role scoped strictly to Source &amp; Backup bucket ARNs, the <code>BackupAlerts</code> SNS topic, the <code>MediVaultBackupSchedule</code> EventBridge rule, and Lambda CloudWatch log groups.</p>
+                </div>
+                <div class="info-block">
+                  <h3>Bucket Privacy Isolation</h3>
+                  <p>Source and Backup S3 buckets retain <strong>Block All Public Access: ON</strong> and <strong>S3 Versioning: Enabled</strong>. Only the static web hosting bucket allows public <code>s3:GetObject</code> access.</p>
+                </div>
+                <div class="info-block">
+                  <h3>Mandatory Viva Checks</h3>
+                  <ul class="clean-list">
+                    <li><strong>Positive Test:</strong> Upload a &lt; 2 MB fictional report &rarr; confirm <code>Pending</code> &rarr; trigger Backup Now &rarr; verify <code>Backed Up</code> + SNS email.</li>
+                    <li><strong>Negative Test:</strong> Select a &gt; 2 MB file &rarr; verify instant browser block + HTTP <code>413</code> protection in Lambda.</li>
+                    <li><strong>Recovery Test:</strong> Delete a backed-up file from Source S3 in AWS Console &rarr; restore a specific S3 Version from <em>Restore Files</em>.</li>
+                  </ul>
+                </div>
+              </div>
+            </article>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>
