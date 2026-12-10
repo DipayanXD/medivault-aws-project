@@ -692,24 +692,343 @@
           </article>
         </section>
 
-        <!-- VIEW 5: BACKUP MANAGEMENT (Admin Exclusive — populated in Admin step) -->
+        <!-- VIEW 5: BACKUP MANAGEMENT (Admin Exclusive) -->
         <section class="view" id="view-backup" aria-label="Backup Management">
-          <div id="backupViewMount"></div>
+          <article class="card">
+            <div class="card-header">
+              <div>
+                <div class="eyebrow">Serverless AWS Pipeline</div>
+                <h2 class="card-title">Automated Replication Flow</h2>
+                <p class="card-subtitle">Live status across Amazon EventBridge, AWS Lambda, Source S3, Backup S3, and Amazon SNS</p>
+              </div>
+            </div>
+
+            <div class="pipeline-flow">
+              <div class="pipeline-node">
+                <span class="pipeline-tag">Trigger</span>
+                <strong>Amazon EventBridge</strong>
+                <span class="mono pipeline-detail" id="pipeEventBridge">rate(5 minutes)</span>
+                <span class="pipeline-sub" id="pipeEventBridgeState">Rule state: Not configured</span>
+              </div>
+              <div class="pipeline-arrow" aria-hidden="true">&rarr;</div>
+              <div class="pipeline-node">
+                <span class="pipeline-tag">Compute</span>
+                <strong>AWS Lambda</strong>
+                <span class="mono pipeline-detail">AutomatedBackupFunction</span>
+                <span class="pipeline-sub">Python 3.12 + boto3</span>
+              </div>
+              <div class="pipeline-arrow" aria-hidden="true">&rarr;</div>
+              <div class="pipeline-node">
+                <span class="pipeline-tag">Source</span>
+                <strong>Source S3 (input/)</strong>
+                <span class="mono pipeline-detail" id="pipeSourceBucket">Unconfigured</span>
+                <span class="pipeline-sub" id="pipeSourceStats">0 objects</span>
+              </div>
+              <div class="pipeline-arrow" aria-hidden="true">&rarr;</div>
+              <div class="pipeline-node">
+                <span class="pipeline-tag">Archive</span>
+                <strong>Backup S3 (output/)</strong>
+                <span class="mono pipeline-detail" id="pipeBackupBucket">Unconfigured</span>
+                <span class="pipeline-sub" id="pipeBackupStats">0 objects &bull; Versioned</span>
+              </div>
+              <div class="pipeline-arrow" aria-hidden="true">&rarr;</div>
+              <div class="pipeline-node">
+                <span class="pipeline-tag">Alerts</span>
+                <strong>Amazon SNS</strong>
+                <span class="mono pipeline-detail" id="pipeSnsTopic">BackupAlerts</span>
+                <span class="pipeline-sub" id="pipeSnsStatus">Email reports</span>
+              </div>
+            </div>
+          </article>
+
+          <div class="two-col-equal">
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Backup Schedule Selector</h2>
+                  <p class="card-subtitle">Saves to <code>metadata/settings.json</code> and updates EventBridge</p>
+                </div>
+              </div>
+
+              <form id="scheduleForm" class="form-stack">
+                <div class="schedule-options">
+                  <label class="radio-card">
+                    <input type="radio" name="scheduleFrequency" value="testing_5min" checked>
+                    <div>
+                      <strong>Every 5 Minutes (Testing)</strong>
+                      <span><code>rate(5 minutes)</code> &mdash; recommended for live college viva demonstrations.</span>
+                    </div>
+                  </label>
+                  <label class="radio-card">
+                    <input type="radio" name="scheduleFrequency" value="daily">
+                    <div>
+                      <strong>Daily Automated Backup</strong>
+                      <span><code>rate(1 day)</code> &mdash; standard nightly hospital archive cadence.</span>
+                    </div>
+                  </label>
+                  <label class="radio-card">
+                    <input type="radio" name="scheduleFrequency" value="weekly">
+                    <div>
+                      <strong>Weekly Automated Backup</strong>
+                      <span><code>rate(7 days)</code> &mdash; periodic weekly cloud replication.</span>
+                    </div>
+                  </label>
+                </div>
+
+                <div class="inline-banner hidden" id="scheduleFeedbackBanner" aria-live="polite"></div>
+
+                <div class="card-actions-row">
+                  <button type="submit" class="btn btn-primary" id="saveScheduleBtn">Save Schedule</button>
+                </div>
+              </form>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <h2 class="card-title">Manual Backup &amp; Sync Controls</h2>
+                  <p class="card-subtitle">Run immediate S3 replication or poll live bucket comparison</p>
+                </div>
+              </div>
+
+              <div class="form-stack">
+                <p class="muted-text">
+                  Triggering <strong>Backup Now</strong> invokes <code>AutomatedBackupFunction</code> (<code>POST /backup</code> with <code>X-User-Role: admin</code>), copies all patient JSONs, prescription JSONs, and medical records from <code>input/</code> to <code>output/</code>, records <code>backup-history.json</code>, and sends an Amazon SNS email report.
+                </p>
+                <div class="card-actions-row">
+                  <button type="button" class="btn btn-primary" id="mgmtBackupNowBtn">Backup Now</button>
+                  <button type="button" class="btn btn-secondary" id="mgmtRefreshBtn">Refresh Live Status</button>
+                </div>
+                <div class="inline-banner hidden" id="mgmtBackupFeedback" aria-live="polite"></div>
+              </div>
+            </article>
+          </div>
+
+          <article class="card">
+            <div class="card-header card-header-wrap">
+              <div>
+                <h2 class="card-title">Source vs. Backup S3 Comparison</h2>
+                <p class="card-subtitle">Real-time sync verification across Patient Profiles, Prescriptions, and Medical Records</p>
+              </div>
+              <div class="filter-bar">
+                <div class="filter-pills" id="backupCategoryPills" role="group" aria-label="Filter by asset category">
+                  <button type="button" class="filter-pill-btn active" data-category="all">All</button>
+                  <button type="button" class="filter-pill-btn" data-category="Patient Profile">Patient Profile</button>
+                  <button type="button" class="filter-pill-btn" data-category="Prescription">Prescription</button>
+                  <button type="button" class="filter-pill-btn" data-category="Medical Record">Medical Record</button>
+                </div>
+                <select id="filterBackupSyncStatus" aria-label="Filter by sync status">
+                  <option value="all">All Statuses</option>
+                  <option value="Backed Up">Backed Up</option>
+                  <option value="Pending">Pending</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Relative Object Key</th>
+                    <th>Category</th>
+                    <th>Patient ID</th>
+                    <th>Size</th>
+                    <th>Last Modified</th>
+                    <th>Last Backed Up</th>
+                    <th>Sync Status</th>
+                    <th>Versions</th>
+                  </tr>
+                </thead>
+                <tbody id="backupComparisonBody">
+                  <tr><td colspan="8" class="empty-cell">Connect API Gateway and switch to Admin to inspect Source vs. Backup S3 objects.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
         </section>
 
-        <!-- VIEW 6: BACKUP HISTORY (Admin Exclusive — populated in Admin step) -->
+        <!-- VIEW 6: BACKUP HISTORY (Admin Exclusive) -->
         <section class="view" id="view-history" aria-label="Backup History">
-          <div id="historyViewMount"></div>
+          <article class="card">
+            <div class="card-header card-header-wrap">
+              <div>
+                <div class="eyebrow">Audit Log (metadata/backup-history.json)</div>
+                <h2 class="card-title">Backup &amp; Restore Execution History</h2>
+                <p class="card-subtitle">Latest 50 scheduled, manual, and version restore operations stored in Backup S3</p>
+              </div>
+              <div class="filter-bar">
+                <select id="filterHistoryStatus" aria-label="Filter backup history by status">
+                  <option value="all">All Statuses</option>
+                  <option value="Success">Success</option>
+                  <option value="Failed">Failed</option>
+                  <option value="Restored">Restored</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="table-scroll">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Timestamp</th>
+                    <th>Operation / Trigger</th>
+                    <th>Files Copied</th>
+                    <th>Total Size</th>
+                    <th>Duration</th>
+                    <th>Status</th>
+                    <th>SNS Message ID</th>
+                    <th>Details</th>
+                  </tr>
+                </thead>
+                <tbody id="historyTableBody">
+                  <tr><td colspan="8" class="empty-cell">No backup or restore history entries recorded yet.</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </article>
         </section>
 
-        <!-- VIEW 7: RESTORE FILES (Admin Exclusive — populated in Admin step) -->
+        <!-- VIEW 7: RESTORE FILES (Admin Exclusive) -->
         <section class="view" id="view-restore" aria-label="Restore Files">
-          <div id="restoreViewMount"></div>
+          <div class="restore-layout">
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <div class="eyebrow">Disaster Recovery (output/ &rarr; input/)</div>
+                  <h2 class="card-title">Backed-Up Hospital Objects</h2>
+                  <p class="card-subtitle">Includes Patient Profiles, Prescriptions, Medical Records, and Retained Backup-Only Objects deleted from Source S3.</p>
+                </div>
+              </div>
+
+              <div class="table-scroll">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Relative Key</th>
+                      <th>Category</th>
+                      <th>Size</th>
+                      <th>Source State</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody id="restoreCandidatesBody">
+                    <tr><td colspan="5" class="empty-cell">No backed-up objects available in Backup S3 yet.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <div class="eyebrow">Amazon S3 Object Versioning</div>
+                  <h2 class="card-title" id="versionPanelTitle">S3 Version History</h2>
+                  <p class="card-subtitle" id="versionPanelSubtitle">Select any backed-up object on the left to load real S3 Version IDs.</p>
+                </div>
+              </div>
+
+              <div class="inline-banner hidden" id="restoreFeedbackBanner" aria-live="polite"></div>
+
+              <div class="table-scroll">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Version ID</th>
+                      <th>Modified</th>
+                      <th>Size</th>
+                      <th>Tag</th>
+                      <th>Recover</th>
+                    </tr>
+                  </thead>
+                  <tbody id="versionsTableBody">
+                    <tr><td colspan="5" class="empty-cell">Select an object to inspect S3 Version History.</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </article>
+          </div>
         </section>
 
-        <!-- VIEW 8: SYSTEM SETTINGS (Admin Exclusive — populated in Admin step) -->
+        <!-- VIEW 8: SYSTEM SETTINGS (Admin Exclusive) -->
         <section class="view" id="view-settings" aria-label="System Settings">
-          <div id="settingsViewMount"></div>
+          <div class="two-col-equal">
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <div class="eyebrow">Live AWS Environment</div>
+                  <h2 class="card-title">Infrastructure Diagnostics</h2>
+                  <p class="card-subtitle">Read-only environment status. Zero secrets or AWS keys are exposed in browser code.</p>
+                </div>
+              </div>
+
+              <dl class="diagnostics-list">
+                <div class="diag-row">
+                  <dt>API Gateway Base URL</dt>
+                  <dd class="mono" id="diagApiUrl">Unconfigured placeholder</dd>
+                </div>
+                <div class="diag-row">
+                  <dt>AWS Region</dt>
+                  <dd class="mono" id="diagRegion">&mdash;</dd>
+                </div>
+                <div class="diag-row">
+                  <dt>Source S3 Bucket</dt>
+                  <dd class="mono" id="diagSourceBucket">&mdash;</dd>
+                </div>
+                <div class="diag-row">
+                  <dt>Source S3 Versioning</dt>
+                  <dd id="diagSourceVersioning">&mdash;</dd>
+                </div>
+                <div class="diag-row">
+                  <dt>Backup S3 Bucket</dt>
+                  <dd class="mono" id="diagBackupBucket">&mdash;</dd>
+                </div>
+                <div class="diag-row">
+                  <dt>Backup S3 Versioning</dt>
+                  <dd id="diagBackupVersioning">&mdash;</dd>
+                </div>
+                <div class="diag-row">
+                  <dt>Active Backup Schedule</dt>
+                  <dd class="mono" id="diagSchedule">&mdash;</dd>
+                </div>
+                <div class="diag-row">
+                  <dt>Amazon SNS Topic</dt>
+                  <dd class="mono" id="diagSnsTopic">&mdash;</dd>
+                </div>
+                <div class="diag-row">
+                  <dt>Record Upload Cap</dt>
+                  <dd class="mono" id="diagMaxUpload">2.00 MB (2,097,152 bytes)</dd>
+                </div>
+              </dl>
+            </article>
+
+            <article class="card">
+              <div class="card-header">
+                <div>
+                  <div class="eyebrow">Security &amp; Roadmap</div>
+                  <h2 class="card-title">IAM Scope &amp; Future Scope</h2>
+                </div>
+              </div>
+
+              <div class="info-stack">
+                <div class="info-block">
+                  <h3>Least-Privilege IAM &amp; RBAC Enforcement</h3>
+                  <p>Both Lambdas assume <code>MediVaultLambdaRole</code> with permissions scoped strictly to Source &amp; Backup bucket ARNs (<code>s3:DeleteObject</code> permitted on Source S3 only), the <code>BackupAlerts</code> SNS topic, and the <code>MediVaultBackupSchedule</code> rule. Endpoints validate <code>X-User-Role</code> server-side and return HTTP <code>403</code> for unauthorized actions.</p>
+                </div>
+                <div class="info-block">
+                  <h3>S3 Bucket Isolation</h3>
+                  <p>Both Source and Backup S3 buckets enforce <strong>Block All Public Access: ON</strong> and <strong>S3 Versioning: Enabled</strong>. Only the static hosting bucket serves public HTML/CSS/JS assets.</p>
+                </div>
+                <div class="info-block">
+                  <h3>Future Scope (Phase 2 Roadmap)</h3>
+                  <ul class="clean-list">
+                    <li><strong>Staff Authentication:</strong> Plug in <strong>Amazon Cognito</strong> User Pools + JWT authorizers in API Gateway to map verified hospital staff logins to RBAC groups.</li>
+                    <li><strong>Expanded Hospital Roles:</strong> Activate <code>receptionist</code>, <code>nurse</code>, and <code>lab_tech</code> templates inside <code>ROLE_PERMISSIONS</code> without rewriting routes or UI views.</li>
+                    <li><strong>KMS Encryption &amp; Audit Alerts:</strong> Customer-managed AWS KMS keys and CloudWatch anomaly alarms for hospital compliance.</li>
+                  </ul>
+                </div>
+              </div>
+            </article>
+          </div>
         </section>
       </main>
     </div>

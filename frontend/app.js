@@ -205,11 +205,40 @@ const dom = {
   filterRecordsDept: document.getElementById("filterRecordsDept"),
   recordsTableBody: document.getElementById("recordsTableBody"),
 
-  // Admin Mount Containers
-  backupViewMount: document.getElementById("backupViewMount"),
-  historyViewMount: document.getElementById("historyViewMount"),
-  restoreViewMount: document.getElementById("restoreViewMount"),
-  settingsViewMount: document.getElementById("settingsViewMount"),
+  // Admin Backup, History, Restore & Settings Elements
+  pipeEventBridge: document.getElementById("pipeEventBridge"),
+  pipeEventBridgeState: document.getElementById("pipeEventBridgeState"),
+  pipeSourceBucket: document.getElementById("pipeSourceBucket"),
+  pipeSourceStats: document.getElementById("pipeSourceStats"),
+  pipeBackupBucket: document.getElementById("pipeBackupBucket"),
+  pipeBackupStats: document.getElementById("pipeBackupStats"),
+  pipeSnsTopic: document.getElementById("pipeSnsTopic"),
+  pipeSnsStatus: document.getElementById("pipeSnsStatus"),
+  scheduleForm: document.getElementById("scheduleForm"),
+  scheduleFeedbackBanner: document.getElementById("scheduleFeedbackBanner"),
+  saveScheduleBtn: document.getElementById("saveScheduleBtn"),
+  mgmtBackupNowBtn: document.getElementById("mgmtBackupNowBtn"),
+  mgmtRefreshBtn: document.getElementById("mgmtRefreshBtn"),
+  mgmtBackupFeedback: document.getElementById("mgmtBackupFeedback"),
+  backupCategoryPills: document.getElementById("backupCategoryPills"),
+  filterBackupSyncStatus: document.getElementById("filterBackupSyncStatus"),
+  backupComparisonBody: document.getElementById("backupComparisonBody"),
+  filterHistoryStatus: document.getElementById("filterHistoryStatus"),
+  historyTableBody: document.getElementById("historyTableBody"),
+  restoreCandidatesBody: document.getElementById("restoreCandidatesBody"),
+  versionPanelTitle: document.getElementById("versionPanelTitle"),
+  versionPanelSubtitle: document.getElementById("versionPanelSubtitle"),
+  restoreFeedbackBanner: document.getElementById("restoreFeedbackBanner"),
+  versionsTableBody: document.getElementById("versionsTableBody"),
+  diagApiUrl: document.getElementById("diagApiUrl"),
+  diagRegion: document.getElementById("diagRegion"),
+  diagSourceBucket: document.getElementById("diagSourceBucket"),
+  diagSourceVersioning: document.getElementById("diagSourceVersioning"),
+  diagBackupBucket: document.getElementById("diagBackupBucket"),
+  diagBackupVersioning: document.getElementById("diagBackupVersioning"),
+  diagSchedule: document.getElementById("diagSchedule"),
+  diagSnsTopic: document.getElementById("diagSnsTopic"),
+  diagMaxUpload: document.getElementById("diagMaxUpload"),
 };
 
 /* ---------- Core Helpers & RBAC ---------- */
@@ -456,8 +485,8 @@ function renderAllViews() {
   renderPatientsView();
   renderPrescriptionsView();
   renderRecordsView();
-  if (typeof window.renderAdminBackupViews === "function" && hasPermission("backup:view")) {
-    window.renderAdminBackupViews();
+  if (hasPermission("backup:view")) {
+    renderAdminBackupViews();
   }
 }
 
@@ -532,9 +561,402 @@ function renderOverview() {
           )
           .join("")
       : `<tr><td colspan="4" class="empty-cell">${isApiConfigured() ? "No prescriptions yet." : "Connect API Gateway to view Rx."}</td></tr>`;
-  } else if (typeof window.renderAdminOverview === "function") {
-    window.renderAdminOverview();
+  } else {
+    renderAdminOverview();
   }
+}
+
+/* ---------- Administrator Overview, Backup, History, Restore & Settings ---------- */
+function renderAdminOverview() {
+  const statusData = state.data.backupStatus;
+  const summary = statusData?.summary;
+  const aws = statusData?.awsInfo;
+  const configured = isApiConfigured();
+
+  if (!configured || !summary) {
+    dom.admKpiTotalFiles.textContent = "0";
+    dom.admKpiFilesSub.textContent = configured ? "Loading..." : "Awaiting AWS connection";
+    dom.admKpiStorage.textContent = "0 B";
+    dom.admKpiStorageSub.textContent = "Source + Backup S3";
+    dom.admKpiLastBackup.textContent = "Never";
+    dom.admKpiLastBackupSub.textContent = "No completed run yet";
+    dom.admKpiNextBackup.textContent = "Unscheduled";
+    dom.admKpiNextBackupSub.textContent = "EventBridge Schedule";
+    dom.admSystemBadge.className = "status-pill pill-neutral";
+    dom.admSystemBadge.textContent = configured ? "Disconnected" : "Setup Required";
+    dom.admBucketPath.textContent = "input/ \u2192 output/";
+    dom.admSyncSummary.textContent = "0 backed up \u2022 0 pending";
+    dom.admScheduleLabel.textContent = "Every 5 Minutes (Testing)";
+  } else {
+    dom.admKpiTotalFiles.textContent = String(summary.totalFiles ?? 0);
+    dom.admKpiFilesSub.textContent = `${summary.sourceCount ?? 0} source \u2022 ${summary.retainedCount ?? 0} retained`;
+    dom.admKpiStorage.textContent = formatBytes(summary.totalStorageBytes ?? 0);
+    dom.admKpiStorageSub.textContent = `Source ${formatBytes(summary.sourceStorageBytes ?? 0)} \u2022 Backup ${formatBytes(summary.backupStorageBytes ?? 0)}`;
+    dom.admKpiLastBackup.textContent = summary.lastSuccessfulBackup
+      ? formatTimestamp(summary.lastSuccessfulBackup)
+      : "Never";
+    dom.admKpiLastBackupSub.textContent = summary.lastSuccessfulBackup
+      ? `${summary.backupCount ?? 0} object(s) in output/`
+      : "Click Backup Now to run";
+    dom.admKpiNextBackup.textContent = summary.nextScheduledBackup
+      ? formatTimestamp(summary.nextScheduledBackup)
+      : "Active";
+    dom.admKpiNextBackupSub.textContent = summary.activeSchedule || "EventBridge";
+
+    const hasPending = (summary.pendingCount ?? 0) > 0;
+    dom.admSystemBadge.className = `status-pill ${hasPending ? "pill-pending" : "pill-success"}`;
+    dom.admSystemBadge.textContent = hasPending ? `${summary.pendingCount} Pending Backup` : "All Synced";
+    dom.admBucketPath.textContent = aws
+      ? `s3://${aws.sourceBucket}/${aws.sourcePrefix} \u2192 s3://${aws.backupBucket}/${aws.backupPrefix}`
+      : "input/ \u2192 output/";
+    dom.admSyncSummary.textContent = `${summary.syncedCount ?? 0} backed up \u2022 ${summary.pendingCount ?? 0} pending`;
+    dom.admScheduleLabel.textContent = summary.activeSchedule || "Unconfigured";
+  }
+
+  const q = state.searchQuery.trim().toLowerCase();
+  const files = (statusData?.files || [])
+    .filter((f) => !q || `${f.relativeKey} ${f.category} ${f.patientId}`.toLowerCase().includes(q))
+    .slice(0, 6);
+
+  dom.admRecentFilesBody.innerHTML = files.length
+    ? files
+        .map(
+          (f) => `
+        <tr>
+          <td class="mono">${escapeHtml(f.relativeKey)}</td>
+          <td>${escapeHtml(f.category)}</td>
+          <td>${escapeHtml(formatBytes(f.sizeBytes))}</td>
+          <td><span class="status-pill ${getStatusPillClass(f.backupStatus)}">${escapeHtml(f.backupStatus)}</span></td>
+        </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="4" class="empty-cell">${configured ? "No objects in Source S3 yet." : "Connect API Gateway to inspect S3 objects."}</td></tr>`;
+
+  const history = (statusData?.history || []).slice(0, 5);
+  dom.admRecentTimeline.innerHTML = history.length
+    ? history
+        .map(
+          (item) => `
+        <li class="timeline-item">
+          <div class="timeline-main">
+            <strong>${escapeHtml(item.operation || "Backup")} (${escapeHtml(item.triggerType || "Automated")})</strong>
+            <span>${escapeHtml(item.details || `${item.filesCopied ?? 0} object(s) processed`)}</span>
+            <div class="timeline-time">${escapeHtml(formatTimestamp(item.timestamp))}</div>
+          </div>
+          <span class="status-pill ${getStatusPillClass(item.status)}">${escapeHtml(item.status)}</span>
+        </li>`
+        )
+        .join("")
+    : '<li class="timeline-empty">No backup or restore runs recorded yet.</li>';
+}
+
+function renderAdminBackupViews() {
+  const statusData = state.data.backupStatus;
+  const summary = statusData?.summary;
+  const aws = statusData?.awsInfo;
+  const settings = statusData?.settings;
+
+  // Sync schedule radio selection
+  if (settings?.frequency) {
+    const radio = dom.scheduleForm.querySelector(`input[name="scheduleFrequency"][value="${settings.frequency}"]`);
+    if (radio) radio.checked = true;
+  }
+
+  // Pipeline diagram
+  dom.pipeEventBridge.textContent = settings?.scheduleExpression || "rate(5 minutes)";
+  dom.pipeEventBridgeState.textContent = settings?.eventBridgeRuleName
+    ? `${settings.eventBridgeRuleName} (${settings.eventBridgeRuleState || "ENABLED"})`
+    : "Rule state: Not configured";
+  dom.pipeSourceBucket.textContent = aws?.sourceBucket || "Unconfigured";
+  dom.pipeSourceStats.textContent = `${summary?.sourceCount ?? 0} objects`;
+  dom.pipeBackupBucket.textContent = aws?.backupBucket || "Unconfigured";
+  dom.pipeBackupStats.textContent = `${summary?.backupCount ?? 0} objects \u2022 Versioning: ${aws?.backupVersioning || "Unknown"}`;
+  dom.pipeSnsTopic.textContent = aws?.snsTopicName || "BackupAlerts";
+  dom.pipeSnsStatus.textContent = aws?.snsConfigured ? "SNS Email Alerts Active" : "SNS Unconfigured";
+
+  // Source vs Backup Comparison Table (3 categories)
+  const q = state.searchQuery.trim().toLowerCase();
+  const catFilter = state.backupCategoryFilter;
+  const syncFilter = dom.filterBackupSyncStatus.value || "all";
+  const allSourceFiles = statusData?.files || [];
+  const filteredFiles = allSourceFiles.filter((f) => {
+    const matchCat = catFilter === "all" || f.category === catFilter;
+    const matchSync = syncFilter === "all" || f.backupStatus === syncFilter;
+    const matchSearch = !q || `${f.relativeKey} ${f.category} ${f.patientId}`.toLowerCase().includes(q);
+    return matchCat && matchSync && matchSearch;
+  });
+
+  dom.backupComparisonBody.innerHTML = filteredFiles.length
+    ? filteredFiles
+        .map(
+          (f) => `
+        <tr>
+          <td class="mono">${escapeHtml(f.relativeKey)}</td>
+          <td>${escapeHtml(f.category)}</td>
+          <td class="mono">${escapeHtml(f.patientId || "—")}</td>
+          <td>${escapeHtml(formatBytes(f.sizeBytes))}</td>
+          <td>${escapeHtml(formatTimestamp(f.lastModified))}</td>
+          <td>${escapeHtml(formatTimestamp(f.lastBackedUpAt))}</td>
+          <td><span class="status-pill ${getStatusPillClass(f.backupStatus)}">${escapeHtml(f.backupStatus)}</span></td>
+          <td>
+            ${
+              f.inBackup
+                ? `<button type="button" class="btn btn-secondary btn-sm" data-inspect-versions="${escapeHtml(f.relativeKey)}">Versions</button>`
+                : '<span class="muted-text">Pending</span>'
+            }
+          </td>
+        </tr>`
+        )
+        .join("")
+    : `<tr><td colspan="8" class="empty-cell">${isApiConfigured() ? "No matching S3 objects found." : "Connect API Gateway and switch to Admin to inspect Source vs. Backup S3 objects."}</td></tr>`;
+
+  // Backup History Table
+  const histFilter = dom.filterHistoryStatus.value || "all";
+  const historyRows = (statusData?.history || []).filter((entry) => {
+    const matchStatus = histFilter === "all" || entry.status === histFilter;
+    const blob = `${entry.operation || ""} ${entry.triggerType || ""} ${entry.details || ""} ${entry.snsMessageId || ""} ${entry.error || ""}`.toLowerCase();
+    return matchStatus && (!q || blob.includes(q));
+  });
+
+  dom.historyTableBody.innerHTML = historyRows.length
+    ? historyRows
+        .map(
+          (entry) => `
+        <tr>
+          <td class="mono">${escapeHtml(formatTimestamp(entry.timestamp))}</td>
+          <td><strong>${escapeHtml(entry.operation || "Backup")}</strong><br><span class="muted-text">${escapeHtml(entry.triggerType || "Automated")}</span></td>
+          <td>${escapeHtml(entry.filesCopied ?? 0)}</td>
+          <td>${escapeHtml(formatBytes(entry.totalBytes ?? 0))}</td>
+          <td>${escapeHtml(entry.durationMs != null ? `${entry.durationMs} ms` : "—")}</td>
+          <td><span class="status-pill ${getStatusPillClass(entry.status)}">${escapeHtml(entry.status)}</span></td>
+          <td class="mono">${escapeHtml(entry.snsMessageId || "—")}</td>
+          <td>${escapeHtml(entry.error || entry.details || "—")}</td>
+        </tr>`
+        )
+        .join("")
+    : '<tr><td colspan="8" class="empty-cell">No matching backup or restore history entries.</td></tr>';
+
+  // Restore Candidates (Backed up + Retained Backup-Only)
+  const backedUp = (statusData?.files || []).filter((f) => f.inBackup);
+  const retained = statusData?.retainedBackups || [];
+  const candidates = [
+    ...retained.map((item) => ({ ...item, sourceState: "Deleted from Source (Retained)" })),
+    ...backedUp.map((item) => ({ ...item, sourceState: "Present in Source & Backup" })),
+  ].filter((item) => !q || `${item.relativeKey} ${item.category} ${item.patientId}`.toLowerCase().includes(q));
+
+  dom.restoreCandidatesBody.innerHTML = candidates.length
+    ? candidates
+        .map(
+          (item) => `
+        <tr>
+          <td class="mono">${escapeHtml(item.relativeKey)}</td>
+          <td>${escapeHtml(item.category)}</td>
+          <td>${escapeHtml(formatBytes(item.sizeBytes))}</td>
+          <td><span class="status-pill ${item.inSource ? "pill-success" : "pill-info"}">${escapeHtml(item.sourceState)}</span></td>
+          <td>
+            <button type="button" class="btn btn-secondary btn-sm" data-load-versions="${escapeHtml(item.relativeKey)}">View Versions</button>
+          </td>
+        </tr>`
+        )
+        .join("")
+    : '<tr><td colspan="5" class="empty-cell">No backed-up objects available in Backup S3 yet.</td></tr>';
+
+  // System Settings Diagnostics
+  dom.diagApiUrl.textContent = isApiConfigured() ? getApiBase() : "Unconfigured placeholder (update frontend/app.js)";
+  dom.diagRegion.textContent = aws?.region || "—";
+  dom.diagSourceBucket.textContent = aws ? `${aws.sourceBucket} (${aws.sourcePrefix})` : "—";
+  dom.diagSourceVersioning.innerHTML = aws
+    ? `<span class="status-pill ${getStatusPillClass(aws.sourceVersioning)}">${escapeHtml(aws.sourceVersioning)}</span>`
+    : "—";
+  dom.diagBackupBucket.textContent = aws ? `${aws.backupBucket} (${aws.backupPrefix})` : "—";
+  dom.diagBackupVersioning.innerHTML = aws
+    ? `<span class="status-pill ${getStatusPillClass(aws.backupVersioning)}">${escapeHtml(aws.backupVersioning)}</span>`
+    : "—";
+  dom.diagSchedule.textContent = settings ? `${settings.label || "Active"} (${settings.scheduleExpression || "N/A"})` : "—";
+  dom.diagSnsTopic.textContent = aws?.snsTopicName || "—";
+  dom.diagMaxUpload.textContent = `${formatBytes(aws?.maxFileSizeBytes || MAX_FILE_SIZE_BYTES)} (${(aws?.maxFileSizeBytes || MAX_FILE_SIZE_BYTES).toLocaleString()} bytes)`;
+}
+
+async function triggerManualBackup(feedbackEl, triggerBtn) {
+  if (state.busy.backup || !hasPermission("backup:manage")) return;
+
+  if (!isApiConfigured()) {
+    const msg = "Configure API_BASE_URL in frontend/app.js (line 8) first.";
+    if (feedbackEl === dom.admOverviewBackupFeedback) {
+      feedbackEl.className = "inline-feedback error";
+      feedbackEl.textContent = msg;
+      feedbackEl.classList.remove("hidden");
+    } else {
+      setBanner(feedbackEl, "warning", escapeHtml(msg));
+    }
+    return;
+  }
+
+  state.busy.backup = true;
+  setButtonLoading(triggerBtn, true, "Running Backup...");
+  try {
+    const res = await apiRequest("/backup", { method: "POST", body: "{}" });
+    const summaryMsg = `Backup succeeded: ${res.filesCopied ?? 0} object(s) (${formatBytes(res.totalBytesCopied ?? 0)}) in ${res.durationMs ?? 0} ms.${res.snsMessageId ? ` SNS ID: ${res.snsMessageId}` : ""}`;
+    if (feedbackEl === dom.admOverviewBackupFeedback) {
+      feedbackEl.className = "inline-feedback success";
+      feedbackEl.textContent = summaryMsg;
+      feedbackEl.classList.remove("hidden");
+    } else {
+      setBanner(feedbackEl, "success", escapeHtml(summaryMsg));
+    }
+    addNotification("Backup Completed", summaryMsg);
+    await refreshAllData({ silent: true });
+  } catch (err) {
+    if (feedbackEl === dom.admOverviewBackupFeedback) {
+      feedbackEl.className = "inline-feedback error";
+      feedbackEl.textContent = err.message;
+      feedbackEl.classList.remove("hidden");
+    } else {
+      setBanner(feedbackEl, "error", escapeHtml(err.message));
+    }
+    addNotification("Backup Failed", err.message);
+    await refreshAllData({ silent: true });
+  } finally {
+    state.busy.backup = false;
+    setButtonLoading(triggerBtn, false);
+  }
+}
+
+async function handleScheduleSubmit(event) {
+  event.preventDefault();
+  if (!hasPermission("backup:manage")) return;
+  if (!isApiConfigured()) {
+    setBanner(dom.scheduleFeedbackBanner, "warning", "Configure <code>API_BASE_URL</code> in <code>frontend/app.js</code> (line 8) first.");
+    return;
+  }
+
+  const checked = dom.scheduleForm.querySelector('input[name="scheduleFrequency"]:checked');
+  const frequency = checked ? checked.value : "testing_5min";
+  setButtonLoading(dom.saveScheduleBtn, true, "Saving...");
+  try {
+    const res = await apiRequest("/schedule", {
+      method: "POST",
+      body: JSON.stringify({ frequency }),
+    });
+    const type = res.warning ? "warning" : "success";
+    setBanner(dom.scheduleFeedbackBanner, type, escapeHtml(res.warning ? `${res.message} ${res.warning}` : res.message));
+    addNotification("Schedule Updated", res.message);
+    await refreshAllData({ silent: true });
+  } catch (err) {
+    setBanner(dom.scheduleFeedbackBanner, "error", escapeHtml(err.message));
+    addNotification("Schedule Error", err.message);
+  } finally {
+    setButtonLoading(dom.saveScheduleBtn, false);
+  }
+}
+
+async function loadVersionsForKey(relativeKey) {
+  if (!hasPermission("backup:manage")) return;
+  if (!isApiConfigured()) {
+    setBanner(dom.restoreFeedbackBanner, "warning", "Configure API_BASE_URL first to load S3 versions.");
+    return;
+  }
+
+  state.selectedRestoreKey = relativeKey;
+  dom.versionPanelTitle.textContent = `Versions: ${relativeKey}`;
+  dom.versionPanelSubtitle.textContent = "Querying Amazon S3 Object Versions in Backup S3...";
+  dom.versionsTableBody.innerHTML = '<tr><td colspan="5" class="empty-cell">Loading S3 versions...</td></tr>';
+  hideBanner(dom.restoreFeedbackBanner);
+
+  try {
+    const res = await apiRequest(`/versions?key=${encodeURIComponent(relativeKey)}`);
+    const versions = Array.isArray(res.versions) ? res.versions : [];
+    dom.versionPanelSubtitle.textContent = `${versions.length} version(s) at s3://${res.bucket}/${res.backupKey}`;
+
+    dom.versionsTableBody.innerHTML = versions.length
+      ? versions
+          .map(
+            (v) => `
+          <tr>
+            <td class="mono">${escapeHtml(v.versionId || "null")}</td>
+            <td>${escapeHtml(formatTimestamp(v.lastModified))}</td>
+            <td>${escapeHtml(formatBytes(v.sizeBytes))}</td>
+            <td>${v.isLatest ? '<span class="status-pill pill-success">Latest</span>' : '<span class="status-pill pill-neutral">Previous</span>'}</td>
+            <td>
+              <button
+                type="button"
+                class="btn btn-primary btn-sm"
+                data-restore-key="${escapeHtml(res.relativeKey)}"
+                data-restore-version="${escapeHtml(v.versionId || "latest")}"
+              >
+                Restore Version
+              </button>
+            </td>
+          </tr>`
+          )
+          .join("")
+      : '<tr><td colspan="5" class="empty-cell">No S3 versions found for this key.</td></tr>';
+  } catch (err) {
+    dom.versionPanelSubtitle.textContent = "Unable to inspect S3 versions.";
+    dom.versionsTableBody.innerHTML = `<tr><td colspan="5" class="empty-cell">${escapeHtml(err.message)}</td></tr>`;
+    setBanner(dom.restoreFeedbackBanner, "error", escapeHtml(err.message));
+  }
+}
+
+async function restoreObjectVersion(relativeKey, versionId, btnEl) {
+  if (!hasPermission("backup:manage")) return;
+  setButtonLoading(btnEl, true, "Restoring...");
+  try {
+    const res = await apiRequest("/restore", {
+      method: "POST",
+      body: JSON.stringify({ relativeKey, versionId }),
+    });
+    const msg = `Restored <code>${escapeHtml(res.relativeKey)}</code> (Backup Version: <code>${escapeHtml(res.restoredFromVersionId)}</code>) into Source S3 <code>${escapeHtml(res.sourceKey)}</code>.${res.snsMessageId ? ` SNS Alert ID: <code>${escapeHtml(res.snsMessageId)}</code>` : ""}`;
+    setBanner(dom.restoreFeedbackBanner, "success", msg);
+    addNotification("Data Restored", `${res.relativeKey} restored to Source S3 (${res.sourceKey}).`);
+    await refreshAllData({ silent: true });
+    await loadVersionsForKey(relativeKey);
+  } catch (err) {
+    setBanner(dom.restoreFeedbackBanner, "error", escapeHtml(err.message));
+    addNotification("Restore Failed", err.message);
+    setButtonLoading(btnEl, false);
+  }
+}
+
+function bindAdminBackupEvents() {
+  dom.admOverviewBackupBtn.addEventListener("click", () =>
+    triggerManualBackup(dom.admOverviewBackupFeedback, dom.admOverviewBackupBtn)
+  );
+  dom.admOverviewRefreshBtn.addEventListener("click", () => refreshAllData());
+  dom.mgmtBackupNowBtn.addEventListener("click", () =>
+    triggerManualBackup(dom.mgmtBackupFeedback, dom.mgmtBackupNowBtn)
+  );
+  dom.mgmtRefreshBtn.addEventListener("click", () => refreshAllData());
+  dom.scheduleForm.addEventListener("submit", handleScheduleSubmit);
+
+  dom.backupCategoryPills.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-category]");
+    if (!btn) return;
+    state.backupCategoryFilter = btn.dataset.category;
+    dom.backupCategoryPills.querySelectorAll(".filter-pill-btn").forEach((pill) => {
+      pill.classList.toggle("active", pill.dataset.category === state.backupCategoryFilter);
+    });
+    renderAdminBackupViews();
+  });
+  dom.filterBackupSyncStatus.addEventListener("change", renderAdminBackupViews);
+  dom.filterHistoryStatus.addEventListener("change", renderAdminBackupViews);
+
+  dom.backupComparisonBody.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-inspect-versions]");
+    if (!btn) return;
+    switchView("restore");
+    loadVersionsForKey(btn.dataset.inspectVersions);
+  });
+  dom.restoreCandidatesBody.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-load-versions]");
+    if (!btn) return;
+    loadVersionsForKey(btn.dataset.loadVersions);
+  });
+  dom.versionsTableBody.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-restore-key]");
+    if (!btn) return;
+    restoreObjectVersion(btn.dataset.restoreKey, btn.dataset.restoreVersion, btn);
+  });
 }
 
 function renderPatientsView() {
@@ -1192,9 +1614,7 @@ function bindCoreEvents() {
 function init() {
   resetRxEditor();
   bindCoreEvents();
-  if (typeof window.initAdminBackupViews === "function") {
-    window.initAdminBackupViews();
-  }
+  bindAdminBackupEvents();
   applyRoleWorkspace("doctor", { skipRefresh: true });
   renderNotifications();
   refreshAllData({ silent: true });
