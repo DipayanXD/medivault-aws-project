@@ -635,6 +635,7 @@
                         <th>File Name</th>
                         <th>Department</th>
                         <th>Size</th>
+                        <th>Action</th>
                       </tr>
                     </thead>
                     <tbody id="detailRecordsBody"></tbody>
@@ -866,10 +867,11 @@
                     <th>Size</th>
                     <th>Uploaded</th>
                     <th>S3 Key</th>
+                    <th>Action</th>
                   </tr>
                 </thead>
                 <tbody id="recordsTableBody">
-                  <tr><td colspan="7" class="empty-cell">No medical records uploaded to Source S3 yet.</td></tr>
+                  <tr><td colspan="8" class="empty-cell">No medical records uploaded to Source S3 yet.</td></tr>
                 </tbody>
               </table>
             </div>
@@ -1321,6 +1323,32 @@
         <button type="button" class="btn btn-teal" id="downloadRxPdfBtn">Download PDF</button>
         <button type="button" class="btn btn-secondary" id="downloadRxDocBtn">Download DOC (editable)</button>
         <button type="button" class="btn btn-ghost" id="doneRxPrintBtn">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Medical Record Viewer Modal -->
+  <div class="modal-backdrop hidden" id="recordViewBackdrop" role="dialog" aria-modal="true" aria-labelledby="recordViewModalTitle">
+    <div class="modal-dialog modal-dialog-wide">
+      <div class="modal-header">
+        <div>
+          <h2 id="recordViewModalTitle">Medical Record</h2>
+          <p class="card-subtitle mono" id="recordViewModalSubtitle"></p>
+        </div>
+        <button type="button" class="icon-btn" id="closeRecordViewBtn" aria-label="Close medical record preview">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M18 6 6 18"></path>
+            <path d="m6 6 12 12"></path>
+          </svg>
+        </button>
+      </div>
+      <div class="patient-meta-grid" id="recordViewMetaGrid"></div>
+      <div class="inline-banner hidden" id="recordViewBanner" role="alert"></div>
+      <div class="record-preview-stage" id="recordViewStage"></div>
+      <div class="card-actions-row" style="margin-top:16px;">
+        <a class="btn btn-secondary hidden" id="openRecordTabLink" target="_blank" rel="noopener noreferrer">Open in New Tab</a>
+        <a class="btn btn-teal hidden" id="downloadRecordModalLink" rel="noopener noreferrer">Download</a>
+        <button type="button" class="btn btn-ghost" id="doneRecordViewBtn">Close</button>
       </div>
     </div>
   </div>

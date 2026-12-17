@@ -247,6 +247,18 @@ const dom = {
   printRxSheetBtn: document.getElementById("printRxSheetBtn"),
   rxPrintContent: document.getElementById("rxPrintContent"),
 
+  // Medical Record Viewer Modal
+  recordViewBackdrop: document.getElementById("recordViewBackdrop"),
+  recordViewModalTitle: document.getElementById("recordViewModalTitle"),
+  recordViewModalSubtitle: document.getElementById("recordViewModalSubtitle"),
+  closeRecordViewBtn: document.getElementById("closeRecordViewBtn"),
+  doneRecordViewBtn: document.getElementById("doneRecordViewBtn"),
+  recordViewMetaGrid: document.getElementById("recordViewMetaGrid"),
+  recordViewBanner: document.getElementById("recordViewBanner"),
+  recordViewStage: document.getElementById("recordViewStage"),
+  openRecordTabLink: document.getElementById("openRecordTabLink"),
+  downloadRecordModalLink: document.getElementById("downloadRecordModalLink"),
+
   // Medical Records
   recordUploadForm: document.getElementById("recordUploadForm"),
   recordPatientSelect: document.getElementById("recordPatientSelect"),
@@ -589,6 +601,8 @@ function showAuthScreen({ panel = "signin", bannerType = null, bannerMessage = "
   dom.appShell.classList.remove("mobile-nav-open");
   dom.patientModalBackdrop.classList.add("hidden");
   dom.rxPrintBackdrop.classList.add("hidden");
+  dom.recordViewBackdrop.classList.add("hidden");
+  dom.recordViewStage.innerHTML = "";
   dom.notificationDrawer.classList.add("hidden");
   dom.notificationToggleBtn.setAttribute("aria-expanded", "false");
 
@@ -1452,16 +1466,23 @@ function renderPatientDetailCard() {
   const patRecs = state.data.records.filter((r) => r.patientId === patient.patientId);
   dom.detailRecordsBody.innerHTML = patRecs.length
     ? patRecs
-        .map(
-          (rec) => `
+        .map((rec) => {
+          const recKey = rec.relativeKey || rec.s3Key || "";
+          return `
         <tr>
           <td class="mono">${escapeHtml(rec.fileName)}</td>
           <td>${escapeHtml(rec.department)}</td>
           <td>${escapeHtml(formatBytes(rec.sizeBytes))}</td>
-        </tr>`
-        )
+          <td>
+            <div class="row-actions">
+              <button type="button" class="btn btn-ghost btn-sm" data-view-record="${escapeHtml(recKey)}">View</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-download-record="${escapeHtml(recKey)}">Download</button>
+            </div>
+          </td>
+        </tr>`;
+        })
         .join("")
-    : '<tr><td colspan="3" class="empty-cell">No medical records uploaded yet.</td></tr>';
+    : '<tr><td colspan="4" class="empty-cell">No medical records uploaded yet.</td></tr>';
 }
 
 function renderPrescriptionsView() {
@@ -1517,8 +1538,9 @@ function renderRecordsView() {
 
   dom.recordsTableBody.innerHTML = filtered.length
     ? filtered
-        .map(
-          (rec) => `
+        .map((rec) => {
+          const recKey = rec.relativeKey || rec.s3Key || "";
+          return `
         <tr>
           <td class="mono">${escapeHtml(rec.fileName)}</td>
           <td class="mono">${escapeHtml(rec.patientId)}</td>
@@ -1527,10 +1549,16 @@ function renderRecordsView() {
           <td>${escapeHtml(formatBytes(rec.sizeBytes))}</td>
           <td>${escapeHtml(formatTimestamp(rec.uploadedAt))}</td>
           <td class="mono">${escapeHtml(rec.s3Key)}</td>
-        </tr>`
-        )
+          <td>
+            <div class="row-actions">
+              <button type="button" class="btn btn-ghost btn-sm" data-view-record="${escapeHtml(recKey)}">View</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-download-record="${escapeHtml(recKey)}">Download</button>
+            </div>
+          </td>
+        </tr>`;
+        })
         .join("")
-    : `<tr><td colspan="7" class="empty-cell">${isApiConfigured() ? "No matching medical records found." : "Connect API Gateway or test 2 MB file validation above."}</td></tr>`;
+    : `<tr><td colspan="8" class="empty-cell">${isApiConfigured() ? "No matching medical records found." : "Connect API Gateway or test 2 MB file validation above."}</td></tr>`;
 }
 
 /* ---------- Patient Modal (Create & Admin Edit/Delete) ---------- */
@@ -1822,6 +1850,159 @@ async function saveRxPdfToS3(rx) {
     method: "PUT",
     body: JSON.stringify({ patientId: rx.patientId, pdfBase64: base64 }),
   });
+}
+
+/* ---------- Medical Record Viewing & Download (Presigned S3 URLs) ---------- */
+function findRecordByKey(recordKey) {
+  if (!recordKey) return null;
+  return (
+    state.data.records.find(
+      (r) => r.relativeKey === recordKey || r.s3Key === recordKey
+    ) || null
+  );
+}
+
+async function resolveRecordUrls(recordKey) {
+  const localRec = findRecordByKey(recordKey) || {};
+  if (isApiConfigured()) {
+    const fresh = await apiRequest(`/records?key=${encodeURIComponent(recordKey)}`);
+    return { ...localRec, ...fresh };
+  }
+  return localRec;
+}
+
+function closeRecordViewModal() {
+  dom.recordViewBackdrop.classList.add("hidden");
+  dom.recordViewStage.innerHTML = "";
+  hideBanner(dom.recordViewBanner);
+}
+
+function renderRecordPreviewStage(rec) {
+  const fileType = String(rec.fileType || "").toUpperCase();
+  const contentType = String(rec.contentType || "").toLowerCase();
+  const viewUrl = rec.viewUrl || "";
+
+  dom.recordViewStage.innerHTML = "";
+  if (!viewUrl) {
+    const fallback = document.createElement("div");
+    fallback.className = "record-preview-fallback";
+    fallback.innerHTML = "<strong>Preview URL unavailable</strong><span>Use Download or check AWS connection.</span>";
+    dom.recordViewStage.appendChild(fallback);
+    return;
+  }
+
+  const isImage =
+    ["PNG", "JPG", "JPEG", "GIF", "WEBP"].includes(fileType) ||
+    contentType.startsWith("image/");
+  const isFramePreviewable =
+    fileType === "PDF" ||
+    fileType === "TXT" ||
+    contentType === "application/pdf" ||
+    contentType.startsWith("text/");
+
+  if (isImage) {
+    const img = document.createElement("img");
+    img.className = "record-preview-image";
+    img.src = viewUrl;
+    img.alt = rec.fileName || "Medical Record";
+    img.addEventListener("error", () => {
+      setBanner(
+        dom.recordViewBanner,
+        "warning",
+        "Unable to render image inline. Use Open in New Tab or Download."
+      );
+    });
+    dom.recordViewStage.appendChild(img);
+    return;
+  }
+
+  if (isFramePreviewable) {
+    const frame = document.createElement("iframe");
+    frame.className = "record-preview-frame";
+    frame.src = viewUrl;
+    frame.title = rec.fileName || "Medical Record Preview";
+    dom.recordViewStage.appendChild(frame);
+    return;
+  }
+
+  const fallback = document.createElement("div");
+  fallback.className = "record-preview-fallback";
+  fallback.innerHTML = `
+    <strong>${escapeHtml(rec.fileName || "Medical Record")} (${escapeHtml(fileType || "FILE")})</strong>
+    <span>Inline browser preview is not supported for ${escapeHtml(fileType || "this")} files. Click Download below to open locally.</span>
+  `;
+  dom.recordViewStage.appendChild(fallback);
+}
+
+async function openRecordViewerModal(recordKey) {
+  const localRec = findRecordByKey(recordKey);
+  if (!localRec) return;
+
+  hideBanner(dom.recordViewBanner);
+  dom.openRecordTabLink.classList.add("hidden");
+  dom.downloadRecordModalLink.classList.add("hidden");
+  dom.recordViewModalTitle.textContent = localRec.fileName || "Medical Record";
+  dom.recordViewModalSubtitle.textContent = `${localRec.fileType || "FILE"} • ${formatBytes(localRec.sizeBytes)} • ${localRec.s3Key || localRec.relativeKey || ""}`;
+  dom.recordViewMetaGrid.innerHTML = `
+    <div class="meta-item"><span class="meta-label">Patient ID</span><span class="meta-value mono">${escapeHtml(localRec.patientId || "—")}</span></div>
+    <div class="meta-item"><span class="meta-label">Department</span><span class="meta-value">${escapeHtml(localRec.department || "General")}</span></div>
+    <div class="meta-item"><span class="meta-label">Uploaded By</span><span class="meta-value">${escapeHtml(localRec.uploadedBy || "Hospital Staff")}</span></div>
+    <div class="meta-item"><span class="meta-label">Uploaded</span><span class="meta-value">${escapeHtml(formatTimestamp(localRec.uploadedAt))}</span></div>
+    <div class="meta-item" style="grid-column:1/-1;"><span class="meta-label">Clinical Notes</span><span class="meta-value">${escapeHtml(localRec.notes || "No notes recorded.")}</span></div>
+  `;
+  dom.recordViewStage.innerHTML =
+    '<div class="record-preview-fallback"><strong>Loading medical record...</strong><span>Generating secure Source S3 link.</span></div>';
+  dom.recordViewBackdrop.classList.remove("hidden");
+
+  try {
+    const resolved = await resolveRecordUrls(recordKey);
+    if (dom.recordViewBackdrop.classList.contains("hidden")) return;
+
+    if (resolved.viewUrl) {
+      dom.openRecordTabLink.href = resolved.viewUrl;
+      dom.openRecordTabLink.classList.remove("hidden");
+    }
+    if (resolved.downloadUrl) {
+      dom.downloadRecordModalLink.href = resolved.downloadUrl;
+      dom.downloadRecordModalLink.download = resolved.fileName || "medical-record";
+      dom.downloadRecordModalLink.classList.remove("hidden");
+    }
+    renderRecordPreviewStage(resolved);
+  } catch (err) {
+    if (err.status === 401) return;
+    dom.recordViewStage.innerHTML = "";
+    setBanner(dom.recordViewBanner, "error", escapeHtml(err.message));
+    addNotification("Record View Error", err.message);
+  }
+}
+
+async function downloadMedicalRecord(recordKey, feedbackEl) {
+  try {
+    const resolved = await resolveRecordUrls(recordKey);
+    const url = resolved.downloadUrl || resolved.viewUrl;
+    if (!url) {
+      throw new Error("Download link unavailable. Ensure API Gateway is connected.");
+    }
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = resolved.fileName || "medical-record";
+    anchor.rel = "noopener noreferrer";
+    document.body.appendChild(anchor);
+    anchor.click();
+    anchor.remove();
+    addNotification("Record Download", `Downloading ${resolved.fileName || recordKey}.`);
+  } catch (err) {
+    if (err.status === 401) return;
+    if (feedbackEl) setBanner(feedbackEl, "error", escapeHtml(err.message));
+    addNotification("Download Error", err.message);
+  }
+}
+
+function handleRecordActionClick(e, feedbackEl) {
+  const viewBtn = e.target.closest("[data-view-record]");
+  if (viewBtn) return openRecordViewerModal(viewBtn.dataset.viewRecord);
+  const dlBtn = e.target.closest("[data-download-record]");
+  if (dlBtn) return downloadMedicalRecord(dlBtn.dataset.downloadRecord, feedbackEl);
 }
 
 /* ---------- Medical Record Validation (> 2 MB Negative Testing) ---------- */
@@ -2369,11 +2550,16 @@ function bindCoreEvents() {
     if (editBtn) return loadRxIntoEditor(editBtn.dataset.editRx);
     return handleRxDocClick(e);
   });
+  dom.detailRecordsBody.addEventListener("click", (e) =>
+    handleRecordActionClick(e, dom.patientDetailFeedback)
+  );
   dom.closeRxPrintBtn.addEventListener("click", () => dom.rxPrintBackdrop.classList.add("hidden"));
   dom.doneRxPrintBtn.addEventListener("click", () => dom.rxPrintBackdrop.classList.add("hidden"));
   dom.printRxSheetBtn.addEventListener("click", () => window.print());
   dom.downloadRxPdfBtn.addEventListener("click", () => downloadRxFile(state.printRxId, "pdf"));
   dom.downloadRxDocBtn.addEventListener("click", () => downloadRxFile(state.printRxId, "docx"));
+  dom.closeRecordViewBtn.addEventListener("click", closeRecordViewModal);
+  dom.doneRecordViewBtn.addEventListener("click", closeRecordViewModal);
 
   // Medical Records Upload & Negative Testing
   dom.recordDropzone.addEventListener("click", () => dom.recordFileInput.click());
@@ -2405,6 +2591,9 @@ function bindCoreEvents() {
   dom.recordUploadForm.addEventListener("submit", handleRecordUploadSubmit);
   dom.filterRecordsPatient.addEventListener("change", renderRecordsView);
   dom.filterRecordsDept.addEventListener("change", renderRecordsView);
+  dom.recordsTableBody.addEventListener("click", (e) =>
+    handleRecordActionClick(e, dom.recordValidationBanner)
+  );
 }
 
 function handleRxDocClick(e) {

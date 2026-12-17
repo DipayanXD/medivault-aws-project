@@ -338,6 +338,7 @@ def test_frontend_cognito_flows_and_regressions(static_server):
         ],
         "prescriptions": [],
         "records": [],
+        "record_blobs": {},
         "rx_pdf_saved": [],
     }
 
@@ -416,18 +417,48 @@ def test_frontend_cognito_flows_and_regressions(static_server):
                 route.fulfill(status=200, content_type="application/json", body=json.dumps({"message": "Updated"}))
                 return
             if path == "/records" and req.method == "GET":
+                query_str = req.url.split("?", 1)[1] if "?" in req.url else ""
+                key_param = ""
+                for pair in query_str.split("&"):
+                    if pair.startswith("key="):
+                        from urllib.parse import unquote
+                        key_param = unquote(pair.split("=", 1)[1])
+                        break
+                if key_param:
+                    rec = next(
+                        (r for r in api_state["records"] if r.get("relativeKey") == key_param or r.get("s3Key") == key_param),
+                        None,
+                    )
+                    if not rec:
+                        route.fulfill(status=404, content_type="application/json", body=json.dumps({"error": "Not found"}))
+                        return
+                    route.fulfill(status=200, content_type="application/json", body=json.dumps(rec))
+                    return
                 route.fulfill(status=200, content_type="application/json", body=json.dumps({"records": api_state["records"]}))
                 return
             if path == "/records/upload" and req.method == "POST":
                 body = json.loads(req.post_data or "{}")
+                rel_key = f"records/{body['patientId']}/{body['fileName']}"
+                raw_bytes = base64.b64decode(body["fileContent"])
+                api_state["record_blobs"][rel_key] = {
+                    "bytes": raw_bytes,
+                    "contentType": body.get("contentType") or "application/pdf",
+                    "fileName": body["fileName"],
+                }
                 rec = {
                     "fileName": body["fileName"],
+                    "relativeKey": rel_key,
                     "patientId": body["patientId"],
                     "department": body["department"],
-                    "fileType": "PDF",
-                    "sizeBytes": len(base64.b64decode(body["fileContent"])),
+                    "uploadedBy": body.get("uploadedBy") or "Dr. Meera Iyer",
+                    "notes": body.get("notes") or "",
+                    "fileType": body["fileName"].rsplit(".", 1)[-1].upper(),
+                    "contentType": body.get("contentType") or "application/pdf",
+                    "sizeBytes": len(raw_bytes),
                     "uploadedAt": "2026-12-17T10:05:00+00:00",
-                    "s3Key": f"input/records/{body['patientId']}/{body['fileName']}",
+                    "s3Key": f"input/{rel_key}",
+                    "viewUrl": f"http://mock-s3.medivault.local/view/{rel_key}",
+                    "downloadUrl": f"http://mock-s3.medivault.local/download/{rel_key}",
                 }
                 api_state["records"].append(rec)
                 route.fulfill(status=201, content_type="application/json", body=json.dumps({"message": f"Medical record '{body['fileName']}' saved.", "record": rec}))
@@ -467,9 +498,29 @@ def test_frontend_cognito_flows_and_regressions(static_server):
                 return
             route.fulfill(status=404, content_type="application/json", body=json.dumps({"error": "Not found"}))
 
+        def handle_mock_s3(route):
+            req = route.request
+            if "/view/" in req.url:
+                rel_key = req.url.split("/view/", 1)[1]
+                disposition = "inline"
+            else:
+                rel_key = req.url.split("/download/", 1)[1]
+                disposition = "attachment"
+            blob = api_state["record_blobs"].get(rel_key)
+            if not blob:
+                route.fulfill(status=404, body="Not found")
+                return
+            route.fulfill(
+                status=200,
+                content_type=blob["contentType"],
+                headers={"Content-Disposition": f'{disposition}; filename="{blob["fileName"]}"'},
+                body=blob["bytes"],
+            )
+
         page.route("**/app.js", handle_app_js)
         page.route("https://cdn.jsdelivr.net/npm/amazon-cognito-identity-js@6.3.22/dist/amazon-cognito-identity.min.js", handle_cognito_cdn)
         page.route("http://mock-api.medivault.local/**", handle_mock_api)
+        page.route("http://mock-s3.medivault.local/**", handle_mock_s3)
 
         page.goto(static_server, wait_until="networkidle")
 
@@ -624,6 +675,58 @@ def test_frontend_cognito_flows_and_regressions(static_server):
         page.click("#recordUploadSubmitBtn")
         page.locator("#recordValidationBanner.banner-success").wait_for()
         assert "Lab_Report_023.pdf" in page.locator("#recordsTableBody").inner_text()
+
+        # Upload a PNG scan too so both PDF and image preview are verified
+        png_bytes = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc`\x00\x00"
+            b"\x00\x02\x00\x01\xe2!\xbc3\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        page.select_option("#recordPatientSelect", "PAT-1001")
+        page.set_input_files(
+            "#recordFileInput",
+            {
+                "name": "Chest_Xray.png",
+                "mimeType": "image/png",
+                "buffer": png_bytes,
+            },
+        )
+        page.click("#recordUploadSubmitBtn")
+        page.locator("#recordValidationBanner.banner-success").wait_for()
+        assert "Chest_Xray.png" in page.locator("#recordsTableBody").inner_text()
+
+        # Patient Profile: Doctor sees BOTH Linked Prescriptions and Linked Medical Records with View & Download
+        page.click(".nav-item[data-view='patients']")
+        page.click("[data-open-patient='PAT-1001']")
+        page.locator("#patientDetailCard:not(.hidden)").wait_for()
+        assert "RX-2001" in page.locator("#detailRxBody").inner_text()
+        detail_records_text = page.locator("#detailRecordsBody").inner_text()
+        assert "Lab_Report_023.pdf" in detail_records_text
+        assert "Chest_Xray.png" in detail_records_text
+
+        # View PDF medical report from Patient Profile
+        page.click("#detailRecordsBody [data-view-record='records/PAT-1001/Lab_Report_023.pdf']")
+        page.locator("#recordViewBackdrop:not(.hidden)").wait_for()
+        assert page.locator("#recordViewModalTitle").inner_text() == "Lab_Report_023.pdf"
+        page.locator("#recordViewStage iframe.record-preview-frame").wait_for()
+        assert "mock-s3.medivault.local/view/records/PAT-1001/Lab_Report_023.pdf" in (
+            page.locator("#openRecordTabLink").get_attribute("href") or ""
+        )
+        page.screenshot(path=str(SCREENSHOT_DIR / "09b_patient_profile_record_pdf_modal.png"))
+        page.click("#doneRecordViewBtn")
+        assert "hidden" in (page.locator("#recordViewBackdrop").get_attribute("class") or "")
+
+        # View PNG medical report from Patient Profile
+        page.click("#detailRecordsBody [data-view-record='records/PAT-1001/Chest_Xray.png']")
+        page.locator("#recordViewBackdrop:not(.hidden)").wait_for()
+        page.locator("#recordViewStage img.record-preview-image").wait_for()
+        page.screenshot(path=str(SCREENSHOT_DIR / "09c_patient_profile_record_img_modal.png"))
+        page.click("#doneRecordViewBtn")
+
+        # Download medical report directly from Patient Profile
+        with page.expect_download() as dl_rec:
+            page.click("#detailRecordsBody [data-download-record='records/PAT-1001/Lab_Report_023.pdf']")
+        assert dl_rec.value.suggested_filename == "Lab_Report_023.pdf"
 
         # 7. 401 response from API redirects back to login screen and clears session
         api_state["force_401"] = True

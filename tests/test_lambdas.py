@@ -185,6 +185,7 @@ def test_cors_allows_authorization_and_drops_x_user_role(aws_env):
         ("POST", "/prescriptions"),
         ("PUT", "/prescriptions/RX-2001"),
         ("GET", "/records"),
+        ("GET", "/records/url"),
         ("POST", "/records/upload"),
         ("GET", "/backup/status"),
         ("GET", "/versions"),
@@ -336,6 +337,54 @@ def test_doctor_clinical_crud_and_prescription_pdf_save(aws_env):
         None,
     )
     assert rec_res["statusCode"] == 201
+    uploaded_rec = _parse_body(rec_res)["record"]
+    assert "viewUrl" in uploaded_rec and "downloadUrl" in uploaded_rec
+
+    # List medical records as Doctor -> includes presigned viewUrl and downloadUrl
+    list_rec_res = api_lambda.lambda_handler(_http_event("GET", "/records", claims=doctor_claims), None)
+    assert list_rec_res["statusCode"] == 200
+    listed_records = _parse_body(list_rec_res)["records"]
+    assert len(listed_records) == 1
+    assert listed_records[0]["fileName"] == "Lab_Report_023.pdf"
+    assert "response-content-disposition=inline" in listed_records[0]["viewUrl"]
+    assert "response-content-disposition=attachment" in listed_records[0]["downloadUrl"]
+    assert "X-Amz-Algorithm=AWS4-HMAC-SHA256" in listed_records[0]["viewUrl"]
+
+    # Fetch fresh presigned URLs via GET /records?key=... and GET /records/url?key=...
+    for path, key_param in (
+        ("/records", "records/PAT-1001/Lab_Report_023.pdf"),
+        ("/records/url", "input/records/PAT-1001/Lab_Report_023.pdf"),
+    ):
+        url_res = api_lambda.lambda_handler(
+            _http_event("GET", path, claims=doctor_claims, query={"key": key_param}),
+            None,
+        )
+        assert url_res["statusCode"] == 200
+        url_body = _parse_body(url_res)
+        assert url_body["relativeKey"] == "records/PAT-1001/Lab_Report_023.pdf"
+        assert url_body["contentType"] == "application/pdf"
+        assert url_body["expiresInSeconds"] == 300
+        assert "response-content-disposition=inline" in url_body["viewUrl"]
+        assert "response-content-disposition=attachment" in url_body["downloadUrl"]
+
+    # Path confinement & missing-object checks on GET /records?key=...
+    bad_key_res = api_lambda.lambda_handler(
+        _http_event("GET", "/records", claims=doctor_claims, query={"key": "patients/PAT-1001.json"}),
+        None,
+    )
+    assert bad_key_res["statusCode"] == 400
+
+    traversal_res = api_lambda.lambda_handler(
+        _http_event("GET", "/records", claims=doctor_claims, query={"key": "records/../patients/PAT-1001.json"}),
+        None,
+    )
+    assert traversal_res["statusCode"] == 400
+
+    missing_rec_res = api_lambda.lambda_handler(
+        _http_event("GET", "/records", claims=doctor_claims, query={"key": "records/PAT-1001/does-not-exist.pdf"}),
+        None,
+    )
+    assert missing_rec_res["statusCode"] == 404
 
 
 # ---------- Administrator Backup, Restore, Schedule & Multi-Group ----------

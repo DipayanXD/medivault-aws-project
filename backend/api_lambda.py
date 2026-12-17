@@ -13,7 +13,8 @@ Routes:
   - GET    /prescriptions                (prescriptions:view — Doctor, Administrator)
   - POST   /prescriptions                (prescriptions:write — Doctor, Administrator)
   - PUT    /prescriptions/{rxId}         (prescriptions:write — Doctor, Administrator)
-  - GET    /records                      (records:view — Doctor, Administrator)
+  - GET    /records                      (records:view — Doctor, Administrator; optional ?key= for presigned URLs)
+  - GET    /records/url                  (records:view — Doctor, Administrator; presigned view/download URLs)
   - POST   /records/upload               (records:upload, strict <= 2 MB — Doctor, Administrator)
   - GET    /backup/status                (backup:view — Administrator)
   - GET    /versions                     (backup:manage — Administrator)
@@ -38,6 +39,7 @@ from typing import Any
 from urllib.parse import unquote
 
 import boto3
+from botocore.config import Config
 from botocore.exceptions import ClientError
 
 logger = logging.getLogger("MediVaultApiFunction")
@@ -47,6 +49,8 @@ ALLOWED_EXTENSIONS = {".pdf", ".png", ".jpg", ".jpeg", ".txt", ".docx", ".xlsx"}
 DEFAULT_MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024  # 2,097,152 bytes (strictly 2 MB)
 MAX_HISTORY_ENTRIES = 50
 MAX_CONCURRENT_S3_READS = 100
+PRESIGNED_URL_TTL_LIST_SECONDS = 3600
+PRESIGNED_URL_TTL_ACTION_SECONDS = 300
 
 OVERSIZE_ERROR_MESSAGE = (
     "The file size is too large; it cannot be uploaded. "
@@ -300,6 +304,18 @@ def _sanitize_relative_key(raw_key: str, source_prefix: str, backup_prefix: str)
     return cleaned
 
 
+def _sanitize_record_relative_key(raw_key: str, source_prefix: str) -> str:
+    """Validate and normalize a medical record key strictly under `records/<patientId>/<file>`."""
+    cleaned = _sanitize_relative_key(raw_key, source_prefix, "")
+    if not cleaned.startswith("records/"):
+        raise ValueError("Invalid medical record key: must reside under 'records/'.")
+    after_records = cleaned[len("records/"):]
+    parts = [part for part in after_records.split("/") if part]
+    if len(parts) < 2:
+        raise ValueError("Invalid medical record key: missing patientId or fileName.")
+    return cleaned
+
+
 def _ascii_meta(value: str | None, fallback: str = "", max_len: int = 256) -> str:
     text = (value if value is not None else fallback).strip()
     cleaned = re.sub(r"[\r\n]+", " ", text)
@@ -382,19 +398,26 @@ def _list_bucket_objects(s3_client: Any, bucket: str, prefix: str) -> dict[str, 
     return objects
 
 
+def _extract_head_metadata(head: dict[str, Any]) -> dict[str, Any]:
+    """Normalize S3 head_object response fields into record metadata."""
+    meta = head.get("Metadata") or {}
+    return {
+        "patientId": meta.get("patient-id", ""),
+        "department": meta.get("department", "General"),
+        "uploadedBy": meta.get("uploaded-by", "Hospital Staff"),
+        "originalFilename": meta.get("original-filename", ""),
+        "notes": meta.get("notes", ""),
+        "contentType": head.get("ContentType", "application/octet-stream"),
+        "contentLength": int(head.get("ContentLength", 0)),
+        "lastModified": _utc_iso(head["LastModified"]) if head.get("LastModified") else None,
+        "versionId": head.get("VersionId"),
+    }
+
+
 def _fetch_head_metadata(s3_client: Any, bucket: str, key: str) -> dict[str, Any]:
     try:
         head = s3_client.head_object(Bucket=bucket, Key=key)
-        meta = head.get("Metadata") or {}
-        return {
-            "patientId": meta.get("patient-id", ""),
-            "department": meta.get("department", "General"),
-            "uploadedBy": meta.get("uploaded-by", "Hospital Staff"),
-            "originalFilename": meta.get("original-filename", ""),
-            "notes": meta.get("notes", ""),
-            "contentType": head.get("ContentType", "application/octet-stream"),
-            "versionId": head.get("VersionId"),
-        }
+        return _extract_head_metadata(head)
     except Exception as exc:
         logger.debug("head_object failed for %s/%s: %s", bucket, key, exc)
         return {}
@@ -964,6 +987,141 @@ def _handle_update_prescription(
 
 # ---------- Medical Records Endpoints ----------
 
+def _resolve_record_content_type(file_name: str, stored_content_type: str | None) -> str:
+    """Resolve a displayable MIME type, inferring from extension when S3 stores generic bytes."""
+    ctype = (stored_content_type or "").strip()
+    if ctype and ctype != "application/octet-stream":
+        return ctype
+    guessed, _ = mimetypes.guess_type(file_name)
+    return guessed or ctype or "application/octet-stream"
+
+
+def _safe_disposition_filename(file_name: str) -> str:
+    """Return an ASCII-safe filename for Content-Disposition presigned URL parameters."""
+    safe = _ascii_meta(os.path.basename(file_name), "medical-record", 180)
+    return safe.replace('"', "").replace("\\", "").replace(";", "_") or "medical-record"
+
+
+def _build_record_presigned_urls(
+    s3_client: Any,
+    bucket: str,
+    key: str,
+    file_name: str,
+    content_type: str,
+    expires_in: int = PRESIGNED_URL_TTL_ACTION_SECONDS,
+) -> tuple[str, str]:
+    """Generate short-lived SigV4 presigned S3 GET URLs for inline viewing and attachment download."""
+    safe_name = _safe_disposition_filename(file_name)
+    view_url = s3_client.generate_presigned_url(
+        "get_object",
+        Params={
+            "Bucket": bucket,
+            "Key": key,
+            "ResponseContentType": content_type,
+            "ResponseContentDisposition": f'inline; filename="{safe_name}"',
+        },
+        ExpiresIn=expires_in,
+    )
+    download_url = s3_client.generate_presigned_url(
+        "get_object",
+        Params={
+            "Bucket": bucket,
+            "Key": key,
+            "ResponseContentType": content_type,
+            "ResponseContentDisposition": f'attachment; filename="{safe_name}"',
+        },
+        ExpiresIn=expires_in,
+    )
+    return view_url, download_url
+
+
+def _build_record_item(
+    s3_client: Any,
+    bucket: str,
+    key: str,
+    source_prefix: str,
+    meta: dict[str, Any],
+    size_bytes: int,
+    uploaded_at: str | None,
+    expires_in: int,
+) -> dict[str, Any]:
+    """Assemble a medical record response item with presigned view/download URLs."""
+    rel_after_records = key[len(f"{source_prefix}records/"):].lstrip("/")
+    parts = rel_after_records.split("/", 1)
+    pid = parts[0] if len(parts) == 2 else ""
+    fname = parts[1] if len(parts) == 2 else parts[0]
+    ext = os.path.splitext(fname)[1].lstrip(".").upper() or "FILE"
+    resolved_ctype = _resolve_record_content_type(fname, meta.get("contentType"))
+    view_url, download_url = _build_record_presigned_urls(
+        s3_client,
+        bucket,
+        key,
+        fname,
+        resolved_ctype,
+        expires_in=expires_in,
+    )
+    return {
+        "fileName": fname,
+        "relativeKey": f"records/{rel_after_records}",
+        "s3Key": key,
+        "patientId": meta.get("patientId") or pid,
+        "department": meta.get("department", "General"),
+        "uploadedBy": meta.get("uploadedBy", "Hospital Staff"),
+        "notes": meta.get("notes", ""),
+        "fileType": ext,
+        "contentType": resolved_ctype,
+        "sizeBytes": size_bytes,
+        "uploadedAt": uploaded_at,
+        "versionId": meta.get("versionId"),
+        "viewUrl": view_url,
+        "downloadUrl": download_url,
+    }
+
+
+def _handle_get_record_url(
+    event: dict[str, Any],
+    s3_client: Any,
+    source_bucket: str,
+    source_prefix: str,
+) -> dict[str, Any]:
+    """Validate record key, confirm presence in Source S3, and return short-lived presigned URLs."""
+    params = event.get("queryStringParameters") or {}
+    raw_key = str(params.get("key") or params.get("relativeKey") or params.get("s3Key") or "").strip()
+    if not raw_key:
+        return _response(400, {"error": "Query parameter 'key' is required to inspect a medical record."})
+
+    rel_key = _sanitize_record_relative_key(raw_key, source_prefix)
+    object_key = f"{source_prefix}{rel_key}"
+
+    try:
+        head = s3_client.head_object(Bucket=source_bucket, Key=object_key)
+    except ClientError as exc:
+        code = exc.response.get("Error", {}).get("Code", "")
+        if code in ("NoSuchKey", "404", "NotFound"):
+            return _response(404, {"error": f"Medical record '{rel_key}' was not found in Source S3."})
+        raise
+
+    meta = _extract_head_metadata(head)
+    record_item = _build_record_item(
+        s3_client=s3_client,
+        bucket=source_bucket,
+        key=object_key,
+        source_prefix=source_prefix,
+        meta=meta,
+        size_bytes=meta.get("contentLength", 0),
+        uploaded_at=meta.get("lastModified"),
+        expires_in=PRESIGNED_URL_TTL_ACTION_SECONDS,
+    )
+    return _response(
+        200,
+        {
+            **record_item,
+            "record": record_item,
+            "expiresInSeconds": PRESIGNED_URL_TTL_ACTION_SECONDS,
+        },
+    )
+
+
 def _handle_list_records(
     event: dict[str, Any],
     s3_client: Any,
@@ -971,6 +1129,9 @@ def _handle_list_records(
     source_prefix: str,
 ) -> dict[str, Any]:
     params = event.get("queryStringParameters") or {}
+    if params.get("key") or params.get("relativeKey") or params.get("s3Key"):
+        return _handle_get_record_url(event, s3_client, source_bucket, source_prefix)
+
     raw_pid = str(params.get("patientId") or "").strip()
     rec_prefix = f"{source_prefix}records/"
     if raw_pid:
@@ -983,31 +1144,21 @@ def _handle_list_records(
     records: list[dict[str, Any]] = []
     for item in objs.values():
         key = item["key"]
-        rel_after_records = key[len(f"{source_prefix}records/"):].lstrip("/")
-        parts = rel_after_records.split("/", 1)
-        pid = parts[0] if len(parts) == 2 else ""
-        fname = parts[1] if len(parts) == 2 else parts[0]
         meta = meta_map.get(key, {})
-        ext = os.path.splitext(fname)[1].lstrip(".").upper() or "FILE"
-
         records.append(
-            {
-                "fileName": fname,
-                "relativeKey": f"records/{rel_after_records}",
-                "s3Key": key,
-                "patientId": meta.get("patientId") or pid,
-                "department": meta.get("department", "General"),
-                "uploadedBy": meta.get("uploadedBy", "Hospital Staff"),
-                "notes": meta.get("notes", ""),
-                "fileType": ext,
-                "contentType": meta.get("contentType", "application/octet-stream"),
-                "sizeBytes": item["sizeBytes"],
-                "uploadedAt": item["lastModified"],
-                "versionId": meta.get("versionId"),
-            }
+            _build_record_item(
+                s3_client=s3_client,
+                bucket=source_bucket,
+                key=key,
+                source_prefix=source_prefix,
+                meta=meta,
+                size_bytes=item["sizeBytes"],
+                uploaded_at=item["lastModified"],
+                expires_in=PRESIGNED_URL_TTL_LIST_SECONDS,
+            )
         )
 
-    records.sort(key=lambda r: r["uploadedAt"], reverse=True)
+    records.sort(key=lambda r: r["uploadedAt"] or "", reverse=True)
     return _response(200, {"records": records, "count": len(records)})
 
 
@@ -1094,6 +1245,15 @@ def _handle_record_upload(
     now_iso = _utc_iso()
     version_id = put_res.get("VersionId")
     etag = str(put_res.get("ETag", "")).strip('"')
+    resolved_ctype = _resolve_record_content_type(safe_name, content_type)
+    view_url, download_url = _build_record_presigned_urls(
+        s3_client,
+        source_bucket,
+        object_key,
+        safe_name,
+        resolved_ctype,
+        expires_in=PRESIGNED_URL_TTL_LIST_SECONDS,
+    )
 
     logger.info(
         json.dumps(
@@ -1121,11 +1281,13 @@ def _handle_record_upload(
                 "uploadedBy": uploaded_by,
                 "notes": notes,
                 "fileType": ext.lstrip(".").upper(),
-                "contentType": content_type,
+                "contentType": resolved_ctype,
                 "sizeBytes": file_size,
                 "uploadedAt": now_iso,
                 "versionId": version_id,
                 "etag": etag,
+                "viewUrl": view_url,
+                "downloadUrl": download_url,
             },
         },
     )
@@ -1604,7 +1766,12 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
     groups = _parse_cognito_groups(claims.get("cognito:groups"))
     user_role = _resolve_primary_role(groups)
-    s3_client = boto3.client("s3")
+    aws_region = os.environ.get("AWS_REGION") or os.environ.get("AWS_DEFAULT_REGION") or "eu-north-1"
+    s3_client = boto3.client(
+        "s3",
+        region_name=aws_region,
+        config=Config(signature_version="s3v4", s3={"addressing_style": "virtual"}),
+    )
     sns_client = boto3.client("sns")
     events_client = boto3.client("events")
 
@@ -1664,6 +1831,12 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             if denied:
                 return denied
             return _handle_list_records(event, s3_client, source_bucket, source_prefix)
+
+        if path == "/records/url" and method == "GET":
+            denied = _require_permission(groups, "records:view")
+            if denied:
+                return denied
+            return _handle_get_record_url(event, s3_client, source_bucket, source_prefix)
 
         if path == "/records/upload" and method == "POST":
             denied = _require_permission(groups, "records:upload")
