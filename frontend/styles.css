@@ -226,20 +226,132 @@ code,
   flex-shrink: 0;
 }
 
-/* Role Switcher Footer */
+/* Auth Screen (Cognito Staff Sign In) */
+.auth-screen {
+  min-height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 28px 16px;
+  background: radial-gradient(circle at top right, rgba(13, 148, 136, 0.08), transparent 46%),
+    var(--bg-canvas);
+}
+
+.auth-container {
+  width: 100%;
+  max-width: 440px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.auth-brand-header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  justify-content: center;
+}
+
+.auth-brand-logo {
+  width: 42px;
+  height: 42px;
+}
+
+.auth-brand-title {
+  margin: 0;
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  color: var(--navy-primary);
+  line-height: 1.2;
+}
+
+.auth-brand-subtitle {
+  margin: 2px 0 0;
+  font-size: 12.5px;
+  color: var(--text-muted);
+}
+
+.auth-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: 24px;
+}
+
+.auth-panel-head {
+  margin-bottom: 14px;
+}
+
+.password-input-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.password-input-wrap input {
+  width: 100%;
+  padding-right: 60px;
+}
+
+.password-toggle-btn {
+  position: absolute;
+  right: 8px;
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 4px;
+  background-color: var(--bg-subtle);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.password-toggle-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--border-strong);
+}
+
+.auth-submit-btn {
+  width: 100%;
+}
+
+.auth-links-row {
+  margin-top: 12px;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.auth-hint {
+  margin: -4px 0 0;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+
+.auth-card-footer {
+  padding-top: 12px;
+  border-top: 1px solid var(--border-hairline);
+  font-size: 11.5px;
+  color: var(--text-muted);
+  text-align: center;
+}
+
+/* Sidebar Footer */
 .sidebar-footer {
   padding: 12px;
   border-top: 1px solid var(--border-hairline);
   background-color: var(--bg-canvas);
 }
 
-.role-switcher-card {
+.session-footer-card {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 5px;
 }
 
-.role-switcher-label {
+.session-footer-label {
   font-size: 10.5px;
   font-weight: 600;
   text-transform: uppercase;
@@ -247,42 +359,25 @@ code,
   color: var(--text-muted);
 }
 
-.role-segmented {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 4px;
-  padding: 3px;
-  background-color: var(--bg-subtle);
-  border: 1px solid var(--border-hairline);
+.session-footer-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 6px 10px;
   border-radius: var(--radius-sm);
-}
-
-.role-btn {
-  height: 30px;
-  border: none;
-  border-radius: 4px;
-  background: transparent;
-  color: var(--text-secondary);
-  font-family: inherit;
+  background-color: var(--teal-soft);
+  border: 1px solid var(--teal-border);
+  color: var(--navy-primary);
   font-size: 12.5px;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
-}
-
-.role-btn.active[data-role="doctor"] {
-  background-color: var(--teal-accent);
-  color: #ffffff;
   font-weight: 600;
 }
 
-.role-btn.active[data-role="admin"] {
-  background-color: var(--navy-primary);
-  color: #ffffff;
-  font-weight: 600;
+.session-footer-badge svg {
+  color: var(--teal-accent);
+  flex-shrink: 0;
 }
 
-.role-caption {
+.session-footer-caption {
   margin: 0;
   font-size: 11px;
   line-height: 1.35;
@@ -301,8 +396,9 @@ code,
 .app-shell.sidebar-collapsed .brand-text,
 .app-shell.sidebar-collapsed .nav-section-title,
 .app-shell.sidebar-collapsed .nav-label,
-.app-shell.sidebar-collapsed .role-switcher-label,
-.app-shell.sidebar-collapsed .role-caption {
+.app-shell.sidebar-collapsed .session-footer-label,
+.app-shell.sidebar-collapsed .session-footer-text,
+.app-shell.sidebar-collapsed .session-footer-caption {
   display: none;
 }
 
@@ -324,13 +420,9 @@ code,
   padding: 10px;
 }
 
-.app-shell.sidebar-collapsed .role-segmented {
-  grid-template-columns: 1fr;
-}
-
-.app-shell.sidebar-collapsed .role-btn {
-  font-size: 11px;
-  padding: 0 2px;
+.app-shell.sidebar-collapsed .session-footer-badge {
+  justify-content: center;
+  padding: 8px;
 }
 
 /* Main Wrapper & Topbar */
@@ -407,17 +499,48 @@ code,
   border-color: #cbd5e1;
 }
 
+.role-header-badge[data-role="none"] {
+  background-color: var(--pending-bg);
+  color: var(--pending-text);
+  border-color: var(--pending-border);
+}
+
 .topbar-right {
   display: flex;
   align-items: center;
   gap: 10px;
 }
 
+.user-identity-pill {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  max-width: 220px;
+  padding: 0 11px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background-color: var(--bg-canvas);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.user-identity-email {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.logout-btn {
+  height: 34px;
+  white-space: nowrap;
+}
+
 .search-box {
   position: relative;
   display: flex;
   align-items: center;
-  width: 260px;
+  width: 220px;
 }
 
 .search-box svg {
@@ -1615,6 +1738,16 @@ code,
   }
 }
 
+@media (max-width: 1120px) {
+  .search-box {
+    width: 165px;
+  }
+
+  .user-identity-pill {
+    max-width: 160px;
+  }
+}
+
 @media (max-width: 720px) {
   .topbar {
     padding: 0 14px;
@@ -1626,11 +1759,11 @@ code,
   }
 
   .search-box {
-    width: 140px;
+    width: 120px;
   }
 
   .aws-status-pill .status-text,
-  .role-header-badge {
+  .user-identity-pill {
     display: none;
   }
 
