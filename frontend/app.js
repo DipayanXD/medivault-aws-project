@@ -1,20 +1,28 @@
 /**
  * MediVault — Internal Hospital Management, Automated Backup & Recovery System
- * Vanilla JavaScript client with extensible RBAC (`ROLE_PERMISSIONS`) and real AWS API calls.
- * No mock datasets, no patient portal, no hardcoded AWS credentials.
+ * Vanilla JavaScript client with Amazon Cognito SRP authentication, JWT Bearer calls,
+ * and extensible RBAC (`ROLE_PERMISSIONS`) enforced server-side.
+ * No mock datasets, no patient portal, no hardcoded secrets or credentials.
  */
 
-// Paste your deployed Amazon API Gateway HTTP API Invoke URL here (no trailing slash):
-const API_BASE_URL = "https://v5zi1c3ay8.execute-api.eu-north-1.amazonaws.com";
+// Configure your deployed AWS API Gateway & Amazon Cognito User Pool settings here:
+const MEDIVAULT_CONFIG = {
+  apiBaseUrl: "https://v5zi1c3ay8.execute-api.eu-north-1.amazonaws.com",
+  cognitoRegion: "eu-north-1",
+  cognitoUserPoolId: "eu-north-1_XXXXXXXXX",
+  cognitoClientId: "YOUR_COGNITO_APP_CLIENT_ID",
+};
+
+const API_BASE_URL = MEDIVAULT_CONFIG.apiBaseUrl;
 
 const MAX_FILE_SIZE_BYTES = 2 * 1024 * 1024; // 2,097,152 bytes (strictly 2 MB)
 const ALLOWED_EXTENSIONS = [".pdf", ".png", ".jpg", ".jpeg", ".txt", ".docx", ".xlsx"];
 const OVERSIZE_ERROR_MESSAGE =
   "The file size is too large; it cannot be uploaded. Please reduce your file size to under 2 MB.";
 
-// Extensible RBAC permission registry (plug Cognito / JWT roles here in Future Scope)
+// Extensible RBAC permission registry keyed by Cognito User Pool group names (UI convenience only; enforced in Lambda)
 const ROLE_PERMISSIONS = {
-  doctor: new Set([
+  Doctor: new Set([
     "patients:view",
     "patients:create",
     "records:view",
@@ -22,7 +30,7 @@ const ROLE_PERMISSIONS = {
     "prescriptions:view",
     "prescriptions:write",
   ]),
-  admin: new Set([
+  Administrator: new Set([
     "patients:view",
     "patients:create",
     "patients:manage",
@@ -48,7 +56,14 @@ const VIEW_CONFIG = {
 };
 
 const state = {
-  role: "doctor", // "doctor" | "admin"
+  role: null, // "Doctor" | "Administrator" | "Unassigned" | null
+  groups: [], // Cognito groups from Access Token (UI convenience only)
+  userEmail: "",
+  cognitoUser: null,
+  session: null,
+  pendingChallengeUser: null,
+  pendingRequiredAttributes: [],
+  forgotPasswordEmail: "",
   activeView: "overview",
   searchQuery: "",
   selectedPatientId: null,
@@ -60,6 +75,7 @@ const state = {
   backupCategoryFilter: "all",
   selectedRestoreKey: null,
   busy: {
+    auth: false,
     upload: false,
     backup: false,
     patientSave: false,
@@ -75,6 +91,40 @@ const state = {
 };
 
 const dom = {
+  // Auth Screen
+  authScreen: document.getElementById("authScreen"),
+  authSetupNotice: document.getElementById("authSetupNotice"),
+  authBanner: document.getElementById("authBanner"),
+  authSignInPanel: document.getElementById("authSignInPanel"),
+  authSignInForm: document.getElementById("authSignInForm"),
+  authEmailInput: document.getElementById("authEmailInput"),
+  authPasswordInput: document.getElementById("authPasswordInput"),
+  toggleAuthPasswordBtn: document.getElementById("toggleAuthPasswordBtn"),
+  authSignInBtn: document.getElementById("authSignInBtn"),
+  openForgotPasswordBtn: document.getElementById("openForgotPasswordBtn"),
+  authNewPasswordPanel: document.getElementById("authNewPasswordPanel"),
+  authNewPasswordForm: document.getElementById("authNewPasswordForm"),
+  newPasswordEmailText: document.getElementById("newPasswordEmailText"),
+  newPasswordRequiredAttrsContainer: document.getElementById("newPasswordRequiredAttrsContainer"),
+  newPasswordInput: document.getElementById("newPasswordInput"),
+  confirmNewPasswordInput: document.getElementById("confirmNewPasswordInput"),
+  authNewPasswordBtn: document.getElementById("authNewPasswordBtn"),
+  cancelNewPasswordBtn: document.getElementById("cancelNewPasswordBtn"),
+  authForgotRequestPanel: document.getElementById("authForgotRequestPanel"),
+  authForgotRequestForm: document.getElementById("authForgotRequestForm"),
+  forgotEmailInput: document.getElementById("forgotEmailInput"),
+  authForgotRequestBtn: document.getElementById("authForgotRequestBtn"),
+  cancelForgotRequestBtn: document.getElementById("cancelForgotRequestBtn"),
+  authForgotConfirmPanel: document.getElementById("authForgotConfirmPanel"),
+  authForgotConfirmForm: document.getElementById("authForgotConfirmForm"),
+  resetEmailText: document.getElementById("resetEmailText"),
+  resetCodeInput: document.getElementById("resetCodeInput"),
+  resetNewPasswordInput: document.getElementById("resetNewPasswordInput"),
+  resetConfirmPasswordInput: document.getElementById("resetConfirmPasswordInput"),
+  authForgotConfirmBtn: document.getElementById("authForgotConfirmBtn"),
+  cancelForgotConfirmBtn: document.getElementById("cancelForgotConfirmBtn"),
+
+  // App Shell
   appShell: document.getElementById("appShell"),
   sidebarBackdrop: document.getElementById("sidebarBackdrop"),
   sidebarCollapseBtn: document.getElementById("sidebarCollapseBtn"),
@@ -84,9 +134,10 @@ const dom = {
   adminNavSection: document.getElementById("adminNavSection"),
   navItems: Array.from(document.querySelectorAll(".nav-item[data-view]")),
   views: Array.from(document.querySelectorAll(".view")),
-  roleBtnDoctor: document.getElementById("roleBtnDoctor"),
-  roleBtnAdmin: document.getElementById("roleBtnAdmin"),
   roleHeaderBadge: document.getElementById("roleHeaderBadge"),
+  userIdentityPill: document.getElementById("userIdentityPill"),
+  userEmailDisplay: document.getElementById("userEmailDisplay"),
+  logoutBtn: document.getElementById("logoutBtn"),
   pageTitle: document.getElementById("pageTitle"),
   globalSearchInput: document.getElementById("globalSearchInput"),
   awsStatusPill: document.getElementById("awsStatusPill"),
@@ -240,6 +291,8 @@ const dom = {
   restoreFeedbackBanner: document.getElementById("restoreFeedbackBanner"),
   versionsTableBody: document.getElementById("versionsTableBody"),
   diagApiUrl: document.getElementById("diagApiUrl"),
+  diagCognitoPool: document.getElementById("diagCognitoPool"),
+  diagSignedInStaff: document.getElementById("diagSignedInStaff"),
   diagRegion: document.getElementById("diagRegion"),
   diagSourceBucket: document.getElementById("diagSourceBucket"),
   diagSourceVersioning: document.getElementById("diagSourceVersioning"),
@@ -253,18 +306,83 @@ const dom = {
 /* ---------- Core Helpers & RBAC ---------- */
 function hasPermission(permission) {
   if (!permission) return true;
-  const perms = ROLE_PERMISSIONS[state.role];
-  return Boolean(perms && perms.has(permission));
+  return state.groups.some((group) => ROLE_PERMISSIONS[group]?.has(permission));
+}
+
+function isPlaceholderConfig(value) {
+  const trimmed = String(value || "").trim();
+  if (!trimmed) return true;
+  const upper = trimmed.toUpperCase();
+  return (
+    upper.includes("XXXXXXXX") ||
+    upper.includes("YOUR-") ||
+    upper.startsWith("YOUR_") ||
+    upper.startsWith("REPLACE_") ||
+    upper.startsWith("<")
+  );
 }
 
 function isApiConfigured() {
-  const trimmed = (API_BASE_URL || "").trim();
-  if (!trimmed) return false;
-  return !trimmed.includes("YOUR-API-ID") && !trimmed.includes("YOUR-REGION");
+  return !isPlaceholderConfig(MEDIVAULT_CONFIG.apiBaseUrl);
+}
+
+function isCognitoConfigured() {
+  const poolId = String(MEDIVAULT_CONFIG.cognitoUserPoolId || "").trim();
+  const clientId = String(MEDIVAULT_CONFIG.cognitoClientId || "").trim();
+  if (isPlaceholderConfig(poolId) || isPlaceholderConfig(clientId)) return false;
+  return /^[\w-]+_[0-9a-zA-Z]+$/.test(poolId);
 }
 
 function getApiBase() {
-  return API_BASE_URL.trim().replace(/\/+$/, "");
+  return String(MEDIVAULT_CONFIG.apiBaseUrl || "").trim().replace(/\/+$/, "");
+}
+
+function decodeJwtPayload(token) {
+  if (!token || typeof token !== "string") return {};
+  const parts = token.split(".");
+  if (parts.length < 2) return {};
+  try {
+    const base64 = parts[1].replace(/-/g, "+").replace(/_/g, "/");
+    const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+    const binary = atob(padded);
+    const bytes = Uint8Array.from(binary, (ch) => ch.charCodeAt(0));
+    const decoded = JSON.parse(new TextDecoder().decode(bytes));
+    return decoded && typeof decoded === "object" ? decoded : {};
+  } catch {
+    return {};
+  }
+}
+
+function parseCognitoGroups(rawGroups) {
+  if (!rawGroups) return [];
+  if (Array.isArray(rawGroups)) {
+    return rawGroups.map((g) => String(g).trim()).filter(Boolean);
+  }
+  const text = String(rawGroups).trim();
+  if (!text || text === "[]") return [];
+  if (text.startsWith("[") && text.endsWith("]")) {
+    try {
+      const parsed = JSON.parse(text);
+      if (Array.isArray(parsed)) {
+        return parsed.map((g) => String(g).trim()).filter(Boolean);
+      }
+    } catch {
+      // Fallback for "[Doctor Administrator]" format
+    }
+    return text
+      .slice(1, -1)
+      .split(/[\s,]+/)
+      .map((s) => s.trim().replace(/^['"]|['"]$/g, ""))
+      .filter(Boolean);
+  }
+  return text
+    .split(/[\s,]+/)
+    .map((s) => s.trim().replace(/^['"]|['"]$/g, ""))
+    .filter(Boolean);
+}
+
+function isValidEmail(email) {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(String(email || "").trim());
 }
 
 function escapeHtml(value) {
@@ -380,13 +498,154 @@ function setAwsConnectionState(status, message = "") {
   }
 }
 
+function clearAuthStorage() {
+  const wipePrefix = (store) => {
+    try {
+      const keys = [];
+      for (let i = 0; i < store.length; i += 1) {
+        const key = store.key(i);
+        if (key && key.startsWith("CognitoIdentityServiceProvider.")) {
+          keys.push(key);
+        }
+      }
+      keys.forEach((key) => store.removeItem(key));
+    } catch {
+      // Ignore storage access errors in restricted frames
+    }
+  };
+  wipePrefix(window.sessionStorage);
+  wipePrefix(window.localStorage);
+}
+
+function getCognitoUserPool() {
+  if (!isCognitoConfigured()) {
+    throw new Error(
+      "Cognito is not configured. Update MEDIVAULT_CONFIG in frontend/app.js with your User Pool ID and App Client ID."
+    );
+  }
+  if (!window.AmazonCognitoIdentity?.CognitoUserPool) {
+    throw new Error(
+      "Amazon Cognito SDK failed to load from CDN. Check your internet connection and refresh the page."
+    );
+  }
+  return new window.AmazonCognitoIdentity.CognitoUserPool({
+    UserPoolId: MEDIVAULT_CONFIG.cognitoUserPoolId.trim(),
+    ClientId: MEDIVAULT_CONFIG.cognitoClientId.trim(),
+    Storage: window.sessionStorage,
+  });
+}
+
+function createCognitoUser(email) {
+  const pool = getCognitoUserPool();
+  return new window.AmazonCognitoIdentity.CognitoUser({
+    Username: String(email || "").trim().toLowerCase(),
+    Pool: pool,
+    Storage: window.sessionStorage,
+  });
+}
+
+function formatCognitoError(err, context = "signin") {
+  const code = err?.code || err?.name || "";
+  const msg = String(err?.message || "");
+  if (code === "NotAuthorizedException") {
+    if (/disabled/i.test(msg)) return "This staff account has been disabled by an Administrator.";
+    if (context === "forgot-confirm") return "Verification code is invalid or expired. Please request a new code.";
+    return "Incorrect email or password.";
+  }
+  if (code === "UserNotFoundException") {
+    return "No staff account found for this email. Contact your hospital administrator.";
+  }
+  if (code === "UserNotConfirmedException") {
+    return "Your account is not confirmed yet. Contact your hospital administrator.";
+  }
+  if (code === "PasswordResetRequiredException") {
+    return "Password reset required. Click 'Forgot password?' to set a new password.";
+  }
+  if (code === "InvalidPasswordException") {
+    return msg || "Password does not satisfy the Cognito password policy.";
+  }
+  if (code === "CodeMismatchException") {
+    return "Invalid verification code. Please check the code and try again.";
+  }
+  if (code === "ExpiredCodeException") {
+    return "Verification code has expired. Please request a new code.";
+  }
+  if (code === "LimitExceededException" || code === "TooManyRequestsException") {
+    return "Too many attempts. Please wait a moment and try again.";
+  }
+  return msg || "Authentication request failed. Please try again.";
+}
+
+function showAuthPanel(panelName) {
+  dom.authSignInPanel.classList.toggle("hidden", panelName !== "signin");
+  dom.authNewPasswordPanel.classList.toggle("hidden", panelName !== "new-password");
+  dom.authForgotRequestPanel.classList.toggle("hidden", panelName !== "forgot-request");
+  dom.authForgotConfirmPanel.classList.toggle("hidden", panelName !== "forgot-confirm");
+}
+
+function showAuthScreen({ panel = "signin", bannerType = null, bannerMessage = "" } = {}) {
+  dom.appShell.classList.add("hidden");
+  dom.authScreen.classList.remove("hidden");
+  dom.appShell.classList.remove("mobile-nav-open");
+  dom.patientModalBackdrop.classList.add("hidden");
+  dom.rxPrintBackdrop.classList.add("hidden");
+  dom.notificationDrawer.classList.add("hidden");
+  dom.notificationToggleBtn.setAttribute("aria-expanded", "false");
+
+  dom.authSetupNotice.classList.toggle("hidden", isCognitoConfigured());
+  showAuthPanel(panel);
+
+  if (bannerType && bannerMessage) {
+    setBanner(dom.authBanner, bannerType, escapeHtml(bannerMessage));
+  } else {
+    hideBanner(dom.authBanner);
+  }
+}
+
+function showDashboardShell() {
+  dom.authScreen.classList.add("hidden");
+  dom.appShell.classList.remove("hidden");
+}
+
+async function getValidAccessToken() {
+  if (!state.session) return null;
+  if (state.cognitoUser && typeof state.cognitoUser.getSession === "function") {
+    return new Promise((resolve) => {
+      state.cognitoUser.getSession((err, freshSession) => {
+        if (err || !freshSession || !freshSession.isValid()) {
+          resolve(null);
+          return;
+        }
+        state.session = freshSession;
+        const tokenObj = freshSession.getAccessToken?.();
+        resolve(tokenObj?.getJwtToken ? tokenObj.getJwtToken() : null);
+      });
+    });
+  }
+  if (typeof state.session.isValid === "function" && !state.session.isValid()) {
+    return null;
+  }
+  return state.session.getAccessToken?.().getJwtToken?.() || null;
+}
+
 async function apiRequest(path, options = {}) {
+  const accessToken = await getValidAccessToken();
+  if (!accessToken) {
+    logoutUser({
+      bannerType: "error",
+      bannerMessage: "Your session has expired or is invalid. Please sign in again.",
+    });
+    const authErr = new Error("Session expired. Please sign in again.");
+    authErr.status = 401;
+    throw authErr;
+  }
+
   const response = await fetch(`${getApiBase()}${path}`, {
     ...options,
     headers: {
       "Content-Type": "application/json",
       Accept: "application/json",
-      "X-User-Role": state.role,
+      Authorization: `Bearer ${accessToken}`,
       ...(options.headers || {}),
     },
   });
@@ -399,6 +658,17 @@ async function apiRequest(path, options = {}) {
       data = { error: text };
     }
   }
+  if (response.status === 401) {
+    if (state.session) {
+      logoutUser({
+        bannerType: "error",
+        bannerMessage: data.error || "Session expired or unauthorized (HTTP 401). Please sign in again.",
+      });
+    }
+    const err = new Error(data.error || "Unauthorized (HTTP 401)");
+    err.status = 401;
+    throw err;
+  }
   if (!response.ok) {
     const err = new Error(data.error || `HTTP ${response.status} from API Gateway`);
     err.status = response.status;
@@ -407,31 +677,153 @@ async function apiRequest(path, options = {}) {
   return data;
 }
 
-/* ---------- Role Switching & Navigation ---------- */
-function applyRoleWorkspace(newRole, { skipRefresh = false } = {}) {
-  state.role = newRole === "admin" ? "admin" : "doctor";
-  const isAdmin = state.role === "admin";
+/* ---------- Cognito Session & Navigation ---------- */
+function applyAuthenticatedSession(cognitoUser, session, { isRestore = false } = {}) {
+  state.cognitoUser = cognitoUser;
+  state.session = session;
+  state.pendingChallengeUser = null;
+  state.pendingRequiredAttributes = [];
 
-  dom.roleBtnDoctor.classList.toggle("active", !isAdmin);
-  dom.roleBtnAdmin.classList.toggle("active", isAdmin);
-  dom.roleHeaderBadge.dataset.role = state.role;
-  dom.roleHeaderBadge.textContent = isAdmin ? "Hospital Administrator" : "Dr. Clinical Mode";
-  dom.adminNavSection.classList.toggle("hidden", !isAdmin);
+  // Read Access Token claims for UI convenience (tab visibility only; server enforces real auth)
+  const accessTokenJwt = session.getAccessToken?.().getJwtToken?.() || "";
+  const decodedAccess = decodeJwtPayload(accessTokenJwt);
+  const accessPayload = Object.keys(decodedAccess).length
+    ? decodedAccess
+    : session.getAccessToken?.().payload || {};
+  state.groups = parseCognitoGroups(accessPayload["cognito:groups"]);
+  state.role = state.groups.includes("Administrator")
+    ? "Administrator"
+    : state.groups.includes("Doctor")
+      ? "Doctor"
+      : "Unassigned";
 
-  const currentViewPerm = VIEW_CONFIG[state.activeView]?.permission;
-  if (currentViewPerm && !hasPermission(currentViewPerm)) {
-    switchView("overview");
-  }
+  // Read ID Token claims strictly for top-bar display only (never used for authorization)
+  const idTokenJwt = session.getIdToken?.().getJwtToken?.() || "";
+  const decodedId = decodeJwtPayload(idTokenJwt);
+  const idPayload = Object.keys(decodedId).length
+    ? decodedId
+    : session.getIdToken?.().payload || {};
+  const displayEmail =
+    idPayload.email ||
+    idPayload["cognito:username"] ||
+    cognitoUser?.getUsername?.() ||
+    "Authenticated Staff";
+  const idGroups = parseCognitoGroups(idPayload["cognito:groups"]);
+  const displayRole = idGroups.includes("Administrator")
+    ? "Administrator"
+    : idGroups.includes("Doctor")
+      ? "Doctor"
+      : "No Role Assigned";
 
+  state.userEmail = displayEmail;
+  dom.userEmailDisplay.textContent = displayEmail;
+  dom.userIdentityPill.title = `${displayEmail} (${displayRole}) — read from ID token for display only`;
+  dom.roleHeaderBadge.textContent = displayRole;
+  dom.roleHeaderBadge.dataset.role =
+    displayRole === "Administrator" ? "admin" : displayRole === "Doctor" ? "doctor" : "none";
+
+  // Convenience UI hiding for non-admins (backend API Gateway + Lambda enforces real RBAC)
+  dom.adminNavSection.classList.toggle("hidden", !hasPermission("backup:view"));
+
+  // Clear password inputs so credentials never stay in DOM
+  dom.authPasswordInput.value = "";
+  dom.newPasswordInput.value = "";
+  dom.confirmNewPasswordInput.value = "";
+  dom.resetCodeInput.value = "";
+  dom.resetNewPasswordInput.value = "";
+  dom.resetConfirmPasswordInput.value = "";
+
+  showDashboardShell();
+  switchView("overview");
   renderAllViews();
   addNotification(
-    "Workspace Role Switched",
-    `Active role changed to ${isAdmin ? "Administrator" : "Doctor"} (X-User-Role: ${state.role}).`
+    isRestore ? "Session Restored" : "Signed In",
+    `Authenticated as ${displayEmail} (${displayRole}).`
   );
 
-  if (!skipRefresh && isApiConfigured()) {
+  if (isApiConfigured()) {
     refreshAllData({ silent: true });
+  } else {
+    setAwsConnectionState("unconfigured");
   }
+}
+
+function logoutUser({ bannerType = null, bannerMessage = "" } = {}) {
+  try {
+    state.cognitoUser?.signOut?.();
+  } catch {
+    // Ignore SDK cleanup errors and clear storage directly
+  }
+  clearAuthStorage();
+
+  state.cognitoUser = null;
+  state.session = null;
+  state.role = null;
+  state.groups = [];
+  state.userEmail = "";
+  state.pendingChallengeUser = null;
+  state.pendingRequiredAttributes = [];
+  state.selectedPatientId = null;
+  state.editingPatientId = null;
+  state.editingRxId = null;
+  state.printRxId = null;
+  state.selectedRestoreKey = null;
+  state.notifications = [];
+  state.data = {
+    patients: [],
+    prescriptions: [],
+    records: [],
+    backupStatus: null,
+  };
+
+  dom.userEmailDisplay.textContent = "Not signed in";
+  dom.roleHeaderBadge.textContent = "Doctor";
+  dom.roleHeaderBadge.dataset.role = "none";
+  dom.adminNavSection.classList.add("hidden");
+  dom.authPasswordInput.value = "";
+
+  renderNotifications();
+  renderAllViews();
+  showAuthScreen({ panel: "signin", bannerType, bannerMessage });
+}
+
+function restoreExistingSession() {
+  if (!isCognitoConfigured()) {
+    showAuthScreen({ panel: "signin" });
+    return;
+  }
+  if (!window.AmazonCognitoIdentity?.CognitoUserPool) {
+    showAuthScreen({
+      panel: "signin",
+      bannerType: "error",
+      bannerMessage: "Amazon Cognito SDK failed to load from CDN. Check your network and refresh.",
+    });
+    return;
+  }
+
+  let currentUser = null;
+  try {
+    const pool = getCognitoUserPool();
+    currentUser = pool.getCurrentUser();
+  } catch {
+    clearAuthStorage();
+    showAuthScreen({ panel: "signin" });
+    return;
+  }
+
+  if (!currentUser) {
+    showAuthScreen({ panel: "signin" });
+    return;
+  }
+
+  currentUser.getSession((err, session) => {
+    if (err || !session || !session.isValid()) {
+      clearAuthStorage();
+      showAuthScreen({ panel: "signin" });
+      return;
+    }
+    applyAuthenticatedSession(currentUser, session, { isRestore: true });
+  });
 }
 
 function switchView(viewName) {
@@ -450,6 +842,7 @@ function switchView(viewName) {
 
 /* ---------- Live Data Loading ---------- */
 async function refreshAllData({ silent = false } = {}) {
+  if (!state.session) return;
   if (!isApiConfigured()) {
     setAwsConnectionState("unconfigured");
     renderAllViews();
@@ -481,6 +874,7 @@ async function refreshAllData({ silent = false } = {}) {
       );
     }
   } catch (err) {
+    if (err.status === 401) return;
     setAwsConnectionState("error", err.message);
     renderAllViews();
     addNotification("AWS Sync Error", err.message);
@@ -772,6 +1166,12 @@ function renderAdminBackupViews() {
 
   // System Settings Diagnostics
   dom.diagApiUrl.textContent = isApiConfigured() ? getApiBase() : "Unconfigured placeholder (update frontend/app.js)";
+  dom.diagCognitoPool.textContent = isCognitoConfigured()
+    ? `${MEDIVAULT_CONFIG.cognitoUserPoolId} (${MEDIVAULT_CONFIG.cognitoRegion})`
+    : "Unconfigured placeholder (update frontend/app.js)";
+  dom.diagSignedInStaff.textContent = state.userEmail
+    ? `${state.userEmail} (${state.role || "Unassigned"})`
+    : "—";
   dom.diagRegion.textContent = aws?.region || "—";
   dom.diagSourceBucket.textContent = aws ? `${aws.sourceBucket} (${aws.sourcePrefix})` : "—";
   dom.diagSourceVersioning.innerHTML = aws
@@ -790,7 +1190,7 @@ async function triggerManualBackup(feedbackEl, triggerBtn) {
   if (state.busy.backup || !hasPermission("backup:manage")) return;
 
   if (!isApiConfigured()) {
-    const msg = "Configure API_BASE_URL in frontend/app.js (line 8) first.";
+    const msg = "Configure MEDIVAULT_CONFIG.apiBaseUrl in frontend/app.js first.";
     if (feedbackEl === dom.admOverviewBackupFeedback) {
       feedbackEl.className = "inline-feedback error";
       feedbackEl.textContent = msg;
@@ -816,6 +1216,7 @@ async function triggerManualBackup(feedbackEl, triggerBtn) {
     addNotification("Backup Completed", summaryMsg);
     await refreshAllData({ silent: true });
   } catch (err) {
+    if (err.status === 401) return;
     if (feedbackEl === dom.admOverviewBackupFeedback) {
       feedbackEl.className = "inline-feedback error";
       feedbackEl.textContent = err.message;
@@ -835,7 +1236,7 @@ async function handleScheduleSubmit(event) {
   event.preventDefault();
   if (!hasPermission("backup:manage")) return;
   if (!isApiConfigured()) {
-    setBanner(dom.scheduleFeedbackBanner, "warning", "Configure <code>API_BASE_URL</code> in <code>frontend/app.js</code> (line 8) first.");
+    setBanner(dom.scheduleFeedbackBanner, "warning", "Configure <code>MEDIVAULT_CONFIG.apiBaseUrl</code> in <code>frontend/app.js</code> first.");
     return;
   }
 
@@ -1175,7 +1576,7 @@ async function handlePatientModalSubmit(event) {
     setBanner(
       dom.patientModalBanner,
       "warning",
-      "Configure <code>API_BASE_URL</code> in <code>frontend/app.js</code> (line 8) to save patients to Source S3."
+      "Configure <code>MEDIVAULT_CONFIG.apiBaseUrl</code> in <code>frontend/app.js</code> to save patients to Source S3."
     );
     return;
   }
@@ -1318,7 +1719,7 @@ async function handleRxSubmit(event) {
   }
 
   if (!isApiConfigured()) {
-    setBanner(dom.rxFeedbackBanner, "warning", "Configure <code>API_BASE_URL</code> in <code>frontend/app.js</code> (line 8) to save prescriptions to Source S3.");
+    setBanner(dom.rxFeedbackBanner, "warning", "Configure <code>MEDIVAULT_CONFIG.apiBaseUrl</code> in <code>frontend/app.js</code> to save prescriptions to Source S3.");
     return;
   }
 
@@ -1353,6 +1754,7 @@ async function handleRxSubmit(event) {
       await saveRxPdfToS3(res.prescription);
       pdfNote = " PDF copy saved to S3.";
     } catch (pdfErr) {
+      if (pdfErr.status === 401) throw pdfErr;
       pdfNote = ` (PDF copy not saved: ${pdfErr.message})`;
     }
     res.message += pdfNote;
@@ -1512,7 +1914,7 @@ async function handleRecordUploadSubmit(event) {
     setBanner(
       dom.recordValidationBanner,
       "warning",
-      "Configure <code>API_BASE_URL</code> in <code>frontend/app.js</code> (line 8) to upload to Source S3."
+      "Configure <code>MEDIVAULT_CONFIG.apiBaseUrl</code> in <code>frontend/app.js</code> to upload to Source S3."
     );
     return;
   }
@@ -1548,6 +1950,334 @@ async function handleRecordUploadSubmit(event) {
   }
 }
 
+/* ---------- Auth Form Handlers & Event Wiring ---------- */
+function renderRequiredChallengeAttributes(requiredAttributes) {
+  const attrs = Array.isArray(requiredAttributes) ? requiredAttributes : [];
+  dom.newPasswordRequiredAttrsContainer.innerHTML = "";
+  dom.newPasswordRequiredAttrsContainer.classList.toggle("hidden", attrs.length === 0);
+  attrs.forEach((attr) => {
+    const field = document.createElement("div");
+    field.className = "field";
+    const id = `challengeAttr_${attr}`;
+    const label = attr.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
+    field.innerHTML = `
+      <label for="${escapeHtml(id)}">${escapeHtml(label)} *</label>
+      <input type="text" id="${escapeHtml(id)}" data-challenge-attr="${escapeHtml(attr)}" required>
+    `;
+    dom.newPasswordRequiredAttrsContainer.appendChild(field);
+  });
+}
+
+function handleSignInSubmit(event) {
+  event.preventDefault();
+  if (state.busy.auth) return;
+  hideBanner(dom.authBanner);
+
+  const email = dom.authEmailInput.value.trim().toLowerCase();
+  const password = dom.authPasswordInput.value;
+
+  if (!email || !isValidEmail(email)) {
+    setBanner(dom.authBanner, "error", "Please enter a valid staff email address.");
+    return;
+  }
+  if (!password) {
+    setBanner(dom.authBanner, "error", "Please enter your password.");
+    return;
+  }
+  if (!isCognitoConfigured()) {
+    setBanner(
+      dom.authBanner,
+      "warning",
+      "Configure <code>MEDIVAULT_CONFIG</code> in <code>frontend/app.js</code> with your Cognito User Pool ID and App Client ID."
+    );
+    return;
+  }
+
+  let cognitoUser;
+  let authDetails;
+  try {
+    cognitoUser = createCognitoUser(email);
+    authDetails = new window.AmazonCognitoIdentity.AuthenticationDetails({
+      Username: email,
+      Password: password,
+    });
+  } catch (err) {
+    setBanner(dom.authBanner, "error", escapeHtml(err.message));
+    return;
+  }
+
+  state.busy.auth = true;
+  setButtonLoading(dom.authSignInBtn, true, "Signing in...");
+
+  cognitoUser.authenticateUser(authDetails, {
+    onSuccess: (session) => {
+      state.busy.auth = false;
+      setButtonLoading(dom.authSignInBtn, false);
+      applyAuthenticatedSession(cognitoUser, session, { isRestore: false });
+    },
+    newPasswordRequired: (_userAttributes, requiredAttributes) => {
+      state.busy.auth = false;
+      setButtonLoading(dom.authSignInBtn, false);
+      state.pendingChallengeUser = cognitoUser;
+      state.pendingRequiredAttributes = Array.isArray(requiredAttributes) ? requiredAttributes : [];
+      dom.newPasswordEmailText.textContent = email;
+      dom.authPasswordInput.value = "";
+      dom.newPasswordInput.value = "";
+      dom.confirmNewPasswordInput.value = "";
+      renderRequiredChallengeAttributes(state.pendingRequiredAttributes);
+      showAuthPanel("new-password");
+      setBanner(
+        dom.authBanner,
+        "warning",
+        "Temporary password accepted. Please set a permanent password to continue."
+      );
+      dom.newPasswordInput.focus();
+    },
+    mfaRequired: () => {
+      state.busy.auth = false;
+      setButtonLoading(dom.authSignInBtn, false);
+      setBanner(
+        dom.authBanner,
+        "error",
+        "MFA challenge required on this User Pool, which is not enabled in this portal."
+      );
+    },
+    totpRequired: () => {
+      state.busy.auth = false;
+      setButtonLoading(dom.authSignInBtn, false);
+      setBanner(
+        dom.authBanner,
+        "error",
+        "TOTP MFA challenge required on this User Pool, which is not enabled in this portal."
+      );
+    },
+    onFailure: (err) => {
+      state.busy.auth = false;
+      setButtonLoading(dom.authSignInBtn, false);
+      setBanner(dom.authBanner, "error", escapeHtml(formatCognitoError(err, "signin")));
+    },
+  });
+}
+
+function handleNewPasswordSubmit(event) {
+  event.preventDefault();
+  if (state.busy.auth) return;
+  hideBanner(dom.authBanner);
+
+  if (!state.pendingChallengeUser) {
+    showAuthPanel("signin");
+    setBanner(dom.authBanner, "error", "Login challenge expired. Please sign in again.");
+    return;
+  }
+
+  const newPassword = dom.newPasswordInput.value;
+  const confirmPassword = dom.confirmNewPasswordInput.value;
+
+  if (!newPassword || newPassword.length < 8) {
+    setBanner(dom.authBanner, "error", "New password must be at least 8 characters long.");
+    return;
+  }
+  if (newPassword !== confirmPassword) {
+    setBanner(dom.authBanner, "error", "New password and confirmation do not match.");
+    return;
+  }
+
+  const attrData = {};
+  const attrInputs = dom.newPasswordRequiredAttrsContainer.querySelectorAll("[data-challenge-attr]");
+  for (const input of attrInputs) {
+    const val = input.value.trim();
+    if (!val) {
+      setBanner(dom.authBanner, "error", "Please fill in all required profile fields.");
+      return;
+    }
+    attrData[input.dataset.challengeAttr] = val;
+  }
+
+  state.busy.auth = true;
+  setButtonLoading(dom.authNewPasswordBtn, true, "Updating password...");
+
+  const challengeUser = state.pendingChallengeUser;
+  challengeUser.completeNewPasswordChallenge(newPassword, attrData, {
+    onSuccess: (session) => {
+      state.busy.auth = false;
+      setButtonLoading(dom.authNewPasswordBtn, false);
+      applyAuthenticatedSession(challengeUser, session, { isRestore: false });
+    },
+    mfaRequired: () => {
+      state.busy.auth = false;
+      setButtonLoading(dom.authNewPasswordBtn, false);
+      setBanner(dom.authBanner, "error", "MFA challenge is not supported in this portal.");
+    },
+    totpRequired: () => {
+      state.busy.auth = false;
+      setButtonLoading(dom.authNewPasswordBtn, false);
+      setBanner(dom.authBanner, "error", "TOTP MFA challenge is not supported in this portal.");
+    },
+    onFailure: (err) => {
+      state.busy.auth = false;
+      setButtonLoading(dom.authNewPasswordBtn, false);
+      setBanner(dom.authBanner, "error", escapeHtml(formatCognitoError(err, "new-password")));
+    },
+  });
+}
+
+function handleForgotRequestSubmit(event) {
+  event.preventDefault();
+  if (state.busy.auth) return;
+  hideBanner(dom.authBanner);
+
+  const email = dom.forgotEmailInput.value.trim().toLowerCase();
+  if (!email || !isValidEmail(email)) {
+    setBanner(dom.authBanner, "error", "Please enter a valid staff email address.");
+    return;
+  }
+  if (!isCognitoConfigured()) {
+    setBanner(
+      dom.authBanner,
+      "warning",
+      "Configure <code>MEDIVAULT_CONFIG</code> in <code>frontend/app.js</code> first."
+    );
+    return;
+  }
+
+  let cognitoUser;
+  try {
+    cognitoUser = createCognitoUser(email);
+  } catch (err) {
+    setBanner(dom.authBanner, "error", escapeHtml(err.message));
+    return;
+  }
+
+  state.busy.auth = true;
+  setButtonLoading(dom.authForgotRequestBtn, true, "Sending code...");
+
+  const moveToConfirmStep = (data) => {
+    state.busy.auth = false;
+    setButtonLoading(dom.authForgotRequestBtn, false);
+    state.forgotPasswordEmail = email;
+    dom.resetEmailText.textContent = email;
+    dom.resetCodeInput.value = "";
+    dom.resetNewPasswordInput.value = "";
+    dom.resetConfirmPasswordInput.value = "";
+    const dest = data?.CodeDeliveryDetails?.Destination || email;
+    showAuthPanel("forgot-confirm");
+    setBanner(
+      dom.authBanner,
+      "success",
+      escapeHtml(`Verification code sent to ${dest}. Enter the code and choose a new password.`)
+    );
+    dom.resetCodeInput.focus();
+  };
+
+  cognitoUser.forgotPassword({
+    inputVerificationCode: moveToConfirmStep,
+    onSuccess: moveToConfirmStep,
+    onFailure: (err) => {
+      state.busy.auth = false;
+      setButtonLoading(dom.authForgotRequestBtn, false);
+      setBanner(dom.authBanner, "error", escapeHtml(formatCognitoError(err, "forgot-request")));
+    },
+  });
+}
+
+function handleForgotConfirmSubmit(event) {
+  event.preventDefault();
+  if (state.busy.auth) return;
+  hideBanner(dom.authBanner);
+
+  const email = (state.forgotPasswordEmail || dom.forgotEmailInput.value || "").trim().toLowerCase();
+  const code = dom.resetCodeInput.value.trim();
+  const newPassword = dom.resetNewPasswordInput.value;
+  const confirmPassword = dom.resetConfirmPasswordInput.value;
+
+  if (!email || !isValidEmail(email)) {
+    showAuthPanel("forgot-request");
+    setBanner(dom.authBanner, "error", "Please enter your staff email first.");
+    return;
+  }
+  if (!code) {
+    setBanner(dom.authBanner, "error", "Please enter the verification code sent to your email.");
+    return;
+  }
+  if (!newPassword || newPassword.length < 8) {
+    setBanner(dom.authBanner, "error", "New password must be at least 8 characters long.");
+    return;
+  }
+  if (newPassword !== confirmPassword) {
+    setBanner(dom.authBanner, "error", "New password and confirmation do not match.");
+    return;
+  }
+
+  let cognitoUser;
+  try {
+    cognitoUser = createCognitoUser(email);
+  } catch (err) {
+    setBanner(dom.authBanner, "error", escapeHtml(err.message));
+    return;
+  }
+
+  state.busy.auth = true;
+  setButtonLoading(dom.authForgotConfirmBtn, true, "Resetting password...");
+
+  cognitoUser.confirmPassword(code, newPassword, {
+    onSuccess: () => {
+      state.busy.auth = false;
+      setButtonLoading(dom.authForgotConfirmBtn, false);
+      state.forgotPasswordEmail = "";
+      dom.authEmailInput.value = email;
+      dom.authPasswordInput.value = "";
+      dom.resetCodeInput.value = "";
+      dom.resetNewPasswordInput.value = "";
+      dom.resetConfirmPasswordInput.value = "";
+      showAuthPanel("signin");
+      setBanner(
+        dom.authBanner,
+        "success",
+        "Password reset successful. Sign in with your new password."
+      );
+      dom.authPasswordInput.focus();
+    },
+    onFailure: (err) => {
+      state.busy.auth = false;
+      setButtonLoading(dom.authForgotConfirmBtn, false);
+      setBanner(dom.authBanner, "error", escapeHtml(formatCognitoError(err, "forgot-confirm")));
+    },
+  });
+}
+
+function bindAuthEvents() {
+  dom.authSignInForm.addEventListener("submit", handleSignInSubmit);
+  dom.authNewPasswordForm.addEventListener("submit", handleNewPasswordSubmit);
+  dom.authForgotRequestForm.addEventListener("submit", handleForgotRequestSubmit);
+  dom.authForgotConfirmForm.addEventListener("submit", handleForgotConfirmSubmit);
+
+  dom.toggleAuthPasswordBtn.addEventListener("click", () => {
+    const isHidden = dom.authPasswordInput.type === "password";
+    dom.authPasswordInput.type = isHidden ? "text" : "password";
+    dom.toggleAuthPasswordBtn.textContent = isHidden ? "Hide" : "Show";
+    dom.toggleAuthPasswordBtn.setAttribute("aria-label", isHidden ? "Hide password" : "Show password");
+  });
+
+  dom.openForgotPasswordBtn.addEventListener("click", () => {
+    hideBanner(dom.authBanner);
+    const typedEmail = dom.authEmailInput.value.trim();
+    if (typedEmail) dom.forgotEmailInput.value = typedEmail;
+    showAuthPanel("forgot-request");
+    dom.forgotEmailInput.focus();
+  });
+
+  const backToSignIn = () => {
+    state.pendingChallengeUser = null;
+    state.pendingRequiredAttributes = [];
+    hideBanner(dom.authBanner);
+    showAuthPanel("signin");
+  };
+
+  dom.cancelNewPasswordBtn.addEventListener("click", backToSignIn);
+  dom.cancelForgotRequestBtn.addEventListener("click", backToSignIn);
+  dom.cancelForgotConfirmBtn.addEventListener("click", backToSignIn);
+}
+
 /* ---------- Event Wiring ---------- */
 function bindCoreEvents() {
   dom.navItems.forEach((btn) => btn.addEventListener("click", () => switchView(btn.dataset.view)));
@@ -1559,8 +2289,9 @@ function bindCoreEvents() {
     btn.addEventListener("click", () => switchView(btn.dataset.jump));
   });
 
-  dom.roleBtnDoctor.addEventListener("click", () => applyRoleWorkspace("doctor"));
-  dom.roleBtnAdmin.addEventListener("click", () => applyRoleWorkspace("admin"));
+  dom.logoutBtn.addEventListener("click", () => {
+    logoutUser({ bannerType: "success", bannerMessage: "You have signed out of MediVault." });
+  });
 
   dom.sidebarCollapseBtn.addEventListener("click", () => dom.appShell.classList.toggle("sidebar-collapsed"));
   dom.mobileMenuBtn.addEventListener("click", () => dom.appShell.classList.add("mobile-nav-open"));
@@ -1687,11 +2418,11 @@ function handleRxDocClick(e) {
 
 function init() {
   resetRxEditor();
+  bindAuthEvents();
   bindCoreEvents();
   bindAdminBackupEvents();
-  applyRoleWorkspace("doctor", { skipRefresh: true });
   renderNotifications();
-  refreshAllData({ silent: true });
+  restoreExistingSession();
 }
 
 document.addEventListener("DOMContentLoaded", init);

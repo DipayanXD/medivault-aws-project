@@ -1,22 +1,24 @@
 """MediVaultApiFunction (AWS Lambda, Python 3.12).
 
 Internal Hospital Management, Backup & Recovery API behind Amazon API Gateway (HTTP API).
-Enforces extensible RBAC permissions via `ROLE_PERMISSIONS` and the `X-User-Role` header.
+Enforces RBAC permissions via verified Amazon Cognito JWT `cognito:groups` claims
+forwarded by the API Gateway JWT Authorizer (`Doctor` and `Administrator` groups).
 
 Routes:
-  - GET    /patients                     (patients:view)
-  - POST   /patients                     (patients:create)
-  - PUT    /patients/{patientId}         (patients:manage — Admin)
-  - DELETE /patients/{patientId}         (patients:manage — Admin)
-  - GET    /prescriptions                (prescriptions:view)
-  - POST   /prescriptions                (prescriptions:write)
-  - PUT    /prescriptions/{rxId}         (prescriptions:write)
-  - GET    /records                      (records:view)
-  - POST   /records/upload               (records:upload, strict <= 2 MB)
-  - GET    /backup/status                (backup:view — Admin)
-  - GET    /versions                     (backup:manage — Admin)
-  - POST   /restore                      (backup:manage — Admin)
-  - POST   /schedule                     (backup:manage — Admin)
+  - GET    /health                       (Public health check — no JWT required)
+  - GET    /patients                     (patients:view — Doctor, Administrator)
+  - POST   /patients                     (patients:create — Doctor, Administrator)
+  - PUT    /patients/{patientId}         (patients:manage — Administrator)
+  - DELETE /patients/{patientId}         (patients:manage — Administrator)
+  - GET    /prescriptions                (prescriptions:view — Doctor, Administrator)
+  - POST   /prescriptions                (prescriptions:write — Doctor, Administrator)
+  - PUT    /prescriptions/{rxId}         (prescriptions:write — Doctor, Administrator)
+  - GET    /records                      (records:view — Doctor, Administrator)
+  - POST   /records/upload               (records:upload, strict <= 2 MB — Doctor, Administrator)
+  - GET    /backup/status                (backup:view — Administrator)
+  - GET    /versions                     (backup:manage — Administrator)
+  - POST   /restore                      (backup:manage — Administrator)
+  - POST   /schedule                     (backup:manage — Administrator)
 """
 
 from __future__ import annotations
@@ -52,9 +54,9 @@ OVERSIZE_ERROR_MESSAGE = (
 )
 ADMIN_FORBIDDEN_MSG = "Access denied: Administrator authorization is required for this operation."
 
-# Extensible RBAC permission registry (plug Cognito / JWT roles here in Future Scope)
+# Extensible RBAC permission registry keyed by Cognito User Pool group names
 ROLE_PERMISSIONS: dict[str, set[str]] = {
-    "doctor": {
+    "Doctor": {
         "patients:view",
         "patients:create",
         "records:view",
@@ -62,7 +64,7 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "prescriptions:view",
         "prescriptions:write",
     },
-    "admin": {
+    "Administrator": {
         "patients:view",
         "patients:create",
         "patients:manage",
@@ -75,8 +77,8 @@ ROLE_PERMISSIONS: dict[str, set[str]] = {
         "system:settings",
     },
     # Future Scope role templates:
-    # "receptionist": {"patients:view", "patients:create"},
-    # "lab_tech": {"patients:view", "records:view", "records:upload"},
+    # "Receptionist": {"patients:view", "patients:create"},
+    # "LabTechnician": {"patients:view", "records:view", "records:upload"},
 }
 
 SCHEDULE_DEFAULTS = {
@@ -116,7 +118,7 @@ def _cors_headers() -> dict[str, str]:
         "Content-Type": "application/json",
         "Access-Control-Allow-Origin": allowed_origin,
         "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type,Accept,X-User-Role",
+        "Access-Control-Allow-Headers": "Content-Type,Accept,Authorization",
     }
 
 
@@ -143,20 +145,116 @@ def _extract_method_and_path(event: dict[str, Any]) -> tuple[str, str]:
     return method, normalized
 
 
-def _extract_user_role(event: dict[str, Any]) -> str:
-    headers = event.get("headers") or {}
-    for key, val in headers.items():
-        if str(key).lower() == "x-user-role":
-            cleaned = str(val or "").strip().lower()
-            return cleaned or "doctor"
-    return "doctor"
+def _is_real_config_value(raw: str | None) -> bool:
+    val = (raw or "").strip()
+    if not val:
+        return False
+    upper = val.upper()
+    if "XXXXXXXX" in upper or "YOUR-" in upper or upper.startswith(("YOUR_", "REPLACE_", "<")):
+        return False
+    return True
 
 
-def _require_permission(role: str, permission: str) -> dict[str, Any] | None:
-    perms = ROLE_PERMISSIONS.get(role)
-    if perms is None:
-        return _response(403, {"error": f"Access denied: unrecognized role '{role}'."})
-    if permission not in perms:
+def _extract_jwt_claims(event: dict[str, Any]) -> dict[str, Any] | None:
+    if not isinstance(event, dict):
+        return None
+    req_ctx = event.get("requestContext")
+    if not isinstance(req_ctx, dict):
+        return None
+    auth_ctx = req_ctx.get("authorizer")
+    if not isinstance(auth_ctx, dict):
+        return None
+    jwt_ctx = auth_ctx.get("jwt")
+    if not isinstance(jwt_ctx, dict):
+        return None
+    claims = jwt_ctx.get("claims")
+    if not isinstance(claims, dict) or not claims:
+        return None
+    return claims
+
+
+def _authenticate_jwt_claims(event: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    claims = _extract_jwt_claims(event)
+    if not claims:
+        return None, _response(401, {"error": "Unauthorized: missing JWT authentication claims."})
+
+    sub = str(claims.get("sub") or "").strip()
+    username = str(claims.get("username") or claims.get("cognito:username") or "").strip()
+    if not sub and not username:
+        return None, _response(401, {"error": "Unauthorized: invalid JWT claims (missing subject)."})
+
+    token_use = claims.get("token_use")
+    if token_use is not None and str(token_use).strip() != "access":
+        return None, _response(401, {"error": "Unauthorized: Cognito access token is required."})
+
+    exp = claims.get("exp")
+    if exp is not None:
+        try:
+            if float(exp) <= time.time():
+                return None, _response(401, {"error": "Unauthorized: JWT token has expired."})
+        except (TypeError, ValueError):
+            return None, _response(401, {"error": "Unauthorized: invalid JWT expiration claim."})
+
+    pool_id = os.environ.get("COGNITO_USER_POOL_ID", "").strip()
+    if _is_real_config_value(pool_id) and "iss" in claims:
+        region = os.environ.get("COGNITO_REGION", "").strip() or (
+            pool_id.split("_", 1)[0] if "_" in pool_id else (os.environ.get("AWS_REGION") or "eu-north-1")
+        )
+        expected_iss = f"https://cognito-idp.{region}.amazonaws.com/{pool_id}"
+        if str(claims.get("iss") or "").strip() != expected_iss:
+            return None, _response(401, {"error": "Unauthorized: invalid token issuer."})
+
+    client_id = os.environ.get("COGNITO_CLIENT_ID", "").strip()
+    if _is_real_config_value(client_id):
+        token_client = claims.get("client_id") if "client_id" in claims else claims.get("aud")
+        if token_client is not None and str(token_client).strip() != client_id:
+            return None, _response(401, {"error": "Unauthorized: invalid token audience."})
+
+    return claims, None
+
+
+def _parse_cognito_groups(raw_groups: Any) -> list[str]:
+    if raw_groups is None:
+        return []
+    if isinstance(raw_groups, (list, tuple, set)):
+        return [str(item).strip() for item in raw_groups if str(item).strip()]
+    text = str(raw_groups).strip()
+    if not text or text == "[]":
+        return []
+    # HTTP API JWT authorizer often serializes cognito:groups as "[Doctor Administrator]"
+    if text.startswith("[") and text.endswith("]"):
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, list):
+                return [str(item).strip() for item in parsed if str(item).strip()]
+        except json.JSONDecodeError:
+            pass
+        text = text[1:-1].strip()
+    if not text:
+        return []
+    return [part for part in (tok.strip().strip("'\"") for tok in re.split(r"[\s,]+", text)) if part]
+
+
+def _resolve_primary_role(groups: list[str]) -> str:
+    if "Administrator" in groups:
+        return "Administrator"
+    if "Doctor" in groups:
+        return "Doctor"
+    return groups[0] if groups else "Unassigned"
+
+
+def _require_permission(groups: list[str], permission: str) -> dict[str, Any] | None:
+    if not groups:
+        return _response(
+            403,
+            {"error": "Access denied: no Cognito group assigned. Contact an Administrator."},
+        )
+    allowed_perms: set[str] = set()
+    for group in groups:
+        allowed_perms.update(ROLE_PERMISSIONS.get(group, set()))
+    if not allowed_perms:
+        return _response(403, {"error": f"Access denied: unrecognized group(s) {groups}."})
+    if permission not in allowed_perms:
         return _response(403, {"error": ADMIN_FORBIDDEN_MSG})
     return None
 
@@ -1476,15 +1574,22 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     metadata_prefix = _normalize_prefix(os.environ.get("METADATA_PREFIX"), "metadata/")
 
     if path == "/health" and method == "GET":
+        pool_id = os.environ.get("COGNITO_USER_POOL_ID", "").strip()
+        client_id = os.environ.get("COGNITO_CLIENT_ID", "").strip()
         return _response(
             200,
             {
                 "status": "ok",
                 "service": "MediVaultApiFunction",
                 "configured": bool(source_bucket and backup_bucket),
+                "authConfigured": _is_real_config_value(pool_id) and _is_real_config_value(client_id),
                 "timestamp": _utc_iso(),
             },
         )
+
+    claims, auth_error = _authenticate_jwt_claims(event)
+    if auth_error:
+        return auth_error
 
     if not source_bucket or not backup_bucket:
         return _response(
@@ -1497,7 +1602,8 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             },
         )
 
-    user_role = _extract_user_role(event)
+    groups = _parse_cognito_groups(claims.get("cognito:groups"))
+    user_role = _resolve_primary_role(groups)
     s3_client = boto3.client("s3")
     sns_client = boto3.client("sns")
     events_client = boto3.client("events")
@@ -1505,13 +1611,13 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     try:
         # Patients
         if path == "/patients" and method == "GET":
-            denied = _require_permission(user_role, "patients:view")
+            denied = _require_permission(groups, "patients:view")
             if denied:
                 return denied
             return _handle_list_patients(s3_client, source_bucket, source_prefix)
 
         if path == "/patients" and method == "POST":
-            denied = _require_permission(user_role, "patients:create")
+            denied = _require_permission(groups, "patients:create")
             if denied:
                 return denied
             return _handle_create_patient(event, s3_client, source_bucket, source_prefix, user_role)
@@ -1520,32 +1626,32 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
         if patient_match:
             pid = patient_match.group(1)
             if method == "PUT":
-                denied = _require_permission(user_role, "patients:manage")
+                denied = _require_permission(groups, "patients:manage")
                 if denied:
                     return denied
                 return _handle_update_patient(event, pid, s3_client, source_bucket, source_prefix, user_role)
             if method == "DELETE":
-                denied = _require_permission(user_role, "patients:manage")
+                denied = _require_permission(groups, "patients:manage")
                 if denied:
                     return denied
                 return _handle_delete_patient(pid, s3_client, source_bucket, source_prefix)
 
         # Prescriptions
         if path == "/prescriptions" and method == "GET":
-            denied = _require_permission(user_role, "prescriptions:view")
+            denied = _require_permission(groups, "prescriptions:view")
             if denied:
                 return denied
             return _handle_list_prescriptions(event, s3_client, source_bucket, source_prefix)
 
         if path == "/prescriptions" and method == "POST":
-            denied = _require_permission(user_role, "prescriptions:write")
+            denied = _require_permission(groups, "prescriptions:write")
             if denied:
                 return denied
             return _handle_create_prescription(event, s3_client, source_bucket, source_prefix, user_role)
 
         rx_match = re.match(r"^/prescriptions/([^/]+)$", path)
         if rx_match and method == "PUT":
-            denied = _require_permission(user_role, "prescriptions:write")
+            denied = _require_permission(groups, "prescriptions:write")
             if denied:
                 return denied
             return _handle_update_prescription(
@@ -1554,20 +1660,20 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
         # Medical Records
         if path in ("/records", "/records/upload") and method == "GET":
-            denied = _require_permission(user_role, "records:view")
+            denied = _require_permission(groups, "records:view")
             if denied:
                 return denied
             return _handle_list_records(event, s3_client, source_bucket, source_prefix)
 
         if path == "/records/upload" and method == "POST":
-            denied = _require_permission(user_role, "records:upload")
+            denied = _require_permission(groups, "records:upload")
             if denied:
                 return denied
             return _handle_record_upload(event, s3_client, source_bucket, source_prefix)
 
         # Admin Backup, Versioning, Restore & Schedule
         if path == "/backup/status" and method == "GET":
-            denied = _require_permission(user_role, "backup:view")
+            denied = _require_permission(groups, "backup:view")
             if denied:
                 return denied
             return _handle_backup_status(
@@ -1582,13 +1688,13 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             )
 
         if path == "/versions" and method == "GET":
-            denied = _require_permission(user_role, "backup:manage")
+            denied = _require_permission(groups, "backup:manage")
             if denied:
                 return denied
             return _handle_versions(event, s3_client, backup_bucket, source_prefix, backup_prefix)
 
         if path == "/restore" and method == "POST":
-            denied = _require_permission(user_role, "backup:manage")
+            denied = _require_permission(groups, "backup:manage")
             if denied:
                 return denied
             return _handle_restore(
@@ -1604,7 +1710,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             )
 
         if path == "/schedule" and method == "POST":
-            denied = _require_permission(user_role, "backup:manage")
+            denied = _require_permission(groups, "backup:manage")
             if denied:
                 return denied
             return _handle_schedule(

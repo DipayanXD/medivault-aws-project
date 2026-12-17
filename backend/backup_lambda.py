@@ -5,8 +5,9 @@ and records/) into the isolated, versioned Backup S3 bucket (`output/`), maintai
 the latest 50 runs in `metadata/backup-history.json`, and sends Amazon SNS reports.
 
 Supports both:
-  1. Amazon EventBridge scheduled invocations (`Scheduled`)
-  2. Amazon API Gateway `POST /backup` (`Manual`, strictly requiring X-User-Role: admin)
+  1. Amazon EventBridge scheduled invocations (`Scheduled`, no HTTP JWT required)
+  2. Amazon API Gateway `POST /backup` (`Manual`, strictly requiring a verified
+     Cognito JWT with the `Administrator` group in `cognito:groups`)
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 import traceback
 import uuid
@@ -28,6 +30,29 @@ logger.setLevel(logging.INFO)
 
 MAX_HISTORY_ENTRIES = 50
 ADMIN_FORBIDDEN_MSG = "Access denied: Administrator authorization is required for this operation."
+
+ROLE_PERMISSIONS: dict[str, set[str]] = {
+    "Doctor": {
+        "patients:view",
+        "patients:create",
+        "records:view",
+        "records:upload",
+        "prescriptions:view",
+        "prescriptions:write",
+    },
+    "Administrator": {
+        "patients:view",
+        "patients:create",
+        "patients:manage",
+        "records:view",
+        "records:upload",
+        "prescriptions:view",
+        "prescriptions:write",
+        "backup:view",
+        "backup:manage",
+        "system:settings",
+    },
+}
 
 
 def _utc_now() -> datetime:
@@ -51,7 +76,7 @@ def _cors_headers() -> dict[str, str]:
         "Content-Type": "application/json",
         "Access-Control-Allow-Origin": allowed_origin,
         "Access-Control-Allow-Methods": "GET,POST,PUT,DELETE,OPTIONS",
-        "Access-Control-Allow-Headers": "Content-Type,Accept,X-User-Role",
+        "Access-Control-Allow-Headers": "Content-Type,Accept,Authorization",
     }
 
 
@@ -70,18 +95,130 @@ def _extract_http_method(event: dict[str, Any]) -> str | None:
     http_ctx = req_ctx.get("http") or {}
     if isinstance(http_ctx, dict) and http_ctx.get("method"):
         return str(http_ctx["method"]).upper()
+    if isinstance(req_ctx, dict) and req_ctx.get("httpMethod"):
+        return str(req_ctx["httpMethod"]).upper()
     if event.get("httpMethod"):
         return str(event["httpMethod"]).upper()
     return None
 
 
-def _extract_user_role(event: dict[str, Any]) -> str:
-    headers = event.get("headers") or {}
-    for key, val in headers.items():
-        if str(key).lower() == "x-user-role":
-            cleaned = str(val or "").strip().lower()
-            return cleaned or "doctor"
-    return "doctor"
+def _is_http_event(event: dict[str, Any]) -> bool:
+    if not isinstance(event, dict):
+        return False
+    # EventBridge scheduled invocations are direct non-HTTP triggers.
+    if event.get("source") == "aws.events" or event.get("detail-type") == "Scheduled Event":
+        return False
+    if _extract_http_method(event) is not None:
+        return True
+    req_ctx = event.get("requestContext")
+    if isinstance(req_ctx, dict) and ("http" in req_ctx or "routeKey" in req_ctx):
+        return True
+    return any(key in event for key in ("rawPath", "routeKey", "headers"))
+
+
+def _is_real_config_value(raw: str | None) -> bool:
+    val = (raw or "").strip()
+    if not val:
+        return False
+    upper = val.upper()
+    if "XXXXXXXX" in upper or "YOUR-" in upper or upper.startswith(("YOUR_", "REPLACE_", "<")):
+        return False
+    return True
+
+
+def _extract_jwt_claims(event: dict[str, Any]) -> dict[str, Any] | None:
+    if not isinstance(event, dict):
+        return None
+    req_ctx = event.get("requestContext")
+    if not isinstance(req_ctx, dict):
+        return None
+    auth_ctx = req_ctx.get("authorizer")
+    if not isinstance(auth_ctx, dict):
+        return None
+    jwt_ctx = auth_ctx.get("jwt")
+    if not isinstance(jwt_ctx, dict):
+        return None
+    claims = jwt_ctx.get("claims")
+    if not isinstance(claims, dict) or not claims:
+        return None
+    return claims
+
+
+def _authenticate_jwt_claims(event: dict[str, Any]) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    claims = _extract_jwt_claims(event)
+    if not claims:
+        return None, _http_response(401, {"error": "Unauthorized: missing JWT authentication claims."})
+
+    sub = str(claims.get("sub") or "").strip()
+    username = str(claims.get("username") or claims.get("cognito:username") or "").strip()
+    if not sub and not username:
+        return None, _http_response(401, {"error": "Unauthorized: invalid JWT claims (missing subject)."})
+
+    token_use = claims.get("token_use")
+    if token_use is not None and str(token_use).strip() != "access":
+        return None, _http_response(401, {"error": "Unauthorized: Cognito access token is required."})
+
+    exp = claims.get("exp")
+    if exp is not None:
+        try:
+            if float(exp) <= time.time():
+                return None, _http_response(401, {"error": "Unauthorized: JWT token has expired."})
+        except (TypeError, ValueError):
+            return None, _http_response(401, {"error": "Unauthorized: invalid JWT expiration claim."})
+
+    pool_id = os.environ.get("COGNITO_USER_POOL_ID", "").strip()
+    if _is_real_config_value(pool_id) and "iss" in claims:
+        region = os.environ.get("COGNITO_REGION", "").strip() or (
+            pool_id.split("_", 1)[0] if "_" in pool_id else (os.environ.get("AWS_REGION") or "eu-north-1")
+        )
+        expected_iss = f"https://cognito-idp.{region}.amazonaws.com/{pool_id}"
+        if str(claims.get("iss") or "").strip() != expected_iss:
+            return None, _http_response(401, {"error": "Unauthorized: invalid token issuer."})
+
+    client_id = os.environ.get("COGNITO_CLIENT_ID", "").strip()
+    if _is_real_config_value(client_id):
+        token_client = claims.get("client_id") if "client_id" in claims else claims.get("aud")
+        if token_client is not None and str(token_client).strip() != client_id:
+            return None, _http_response(401, {"error": "Unauthorized: invalid token audience."})
+
+    return claims, None
+
+
+def _parse_cognito_groups(raw_groups: Any) -> list[str]:
+    if raw_groups is None:
+        return []
+    if isinstance(raw_groups, (list, tuple, set)):
+        return [str(item).strip() for item in raw_groups if str(item).strip()]
+    text = str(raw_groups).strip()
+    if not text or text == "[]":
+        return []
+    if text.startswith("[") and text.endswith("]"):
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, list):
+                return [str(item).strip() for item in parsed if str(item).strip()]
+        except json.JSONDecodeError:
+            pass
+        text = text[1:-1].strip()
+    if not text:
+        return []
+    return [part for part in (tok.strip().strip("'\"") for tok in re.split(r"[\s,]+", text)) if part]
+
+
+def _require_permission(groups: list[str], permission: str) -> dict[str, Any] | None:
+    if not groups:
+        return _http_response(
+            403,
+            {"error": "Access denied: no Cognito group assigned. Contact an Administrator."},
+        )
+    allowed_perms: set[str] = set()
+    for group in groups:
+        allowed_perms.update(ROLE_PERMISSIONS.get(group, set()))
+    if not allowed_perms:
+        return _http_response(403, {"error": f"Access denied: unrecognized group(s) {groups}."})
+    if permission not in allowed_perms:
+        return _http_response(403, {"error": ADMIN_FORBIDDEN_MSG})
+    return None
 
 
 def _detect_trigger_type(event: dict[str, Any], is_http: bool) -> str:
@@ -229,18 +366,21 @@ def _build_failure_message(
 def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     """AWS Lambda entrypoint for EventBridge schedules and API Gateway POST /backup."""
     http_method = _extract_http_method(event)
-    is_http = http_method is not None
+    is_http = _is_http_event(event)
 
-    if http_method == "OPTIONS":
+    if is_http and http_method == "OPTIONS":
         return _http_response(200, {"ok": True})
 
-    if is_http and http_method != "POST":
-        return _http_response(405, {"error": f"Method {http_method} not allowed on /backup."})
-
     if is_http:
-        user_role = _extract_user_role(event)
-        if user_role != "admin":
-            return _http_response(403, {"error": ADMIN_FORBIDDEN_MSG})
+        claims, auth_error = _authenticate_jwt_claims(event)
+        if auth_error:
+            return auth_error
+        groups = _parse_cognito_groups(claims.get("cognito:groups"))
+        denied = _require_permission(groups, "backup:manage")
+        if denied:
+            return denied
+        if http_method != "POST":
+            return _http_response(405, {"error": f"Method {http_method or 'UNKNOWN'} not allowed on /backup."})
 
     started_monotonic = time.monotonic()
     run_timestamp = _utc_iso()
