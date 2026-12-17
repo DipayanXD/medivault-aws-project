@@ -54,6 +54,7 @@ const state = {
   selectedPatientId: null,
   editingPatientId: null,
   editingRxId: null,
+  printRxId: null,
   selectedRecordFile: null,
   selectedRecordValid: false,
   backupCategoryFilter: "all",
@@ -175,6 +176,14 @@ const dom = {
   addMedRowBtn: document.getElementById("addMedRowBtn"),
   medRowsContainer: document.getElementById("medRowsContainer"),
   rxInstructionsInput: document.getElementById("rxInstructionsInput"),
+  rxComplaintsInput: document.getElementById("rxComplaintsInput"),
+  rxInvestigationsInput: document.getElementById("rxInvestigationsInput"),
+  rxBpInput: document.getElementById("rxBpInput"),
+  rxPulseInput: document.getElementById("rxPulseInput"),
+  rxTempInput: document.getElementById("rxTempInput"),
+  rxWeightInput: document.getElementById("rxWeightInput"),
+  downloadRxPdfBtn: document.getElementById("downloadRxPdfBtn"),
+  downloadRxDocBtn: document.getElementById("downloadRxDocBtn"),
   rxFeedbackBanner: document.getElementById("rxFeedbackBanner"),
   rxSubmitBtn: document.getElementById("rxSubmitBtn"),
   filterRxPatient: document.getElementById("filterRxPatient"),
@@ -1026,7 +1035,14 @@ function renderPatientDetailCard() {
           <td class="mono">${escapeHtml(rx.prescriptionId)}</td>
           <td>${escapeHtml(rx.diagnosis)}</td>
           <td>${escapeHtml(rx.doctorName)}</td>
-          <td><button type="button" class="btn btn-ghost btn-sm" data-edit-rx="${escapeHtml(rx.prescriptionId)}">Edit</button></td>
+          <td>
+            <div class="row-actions">
+              <button type="button" class="btn btn-ghost btn-sm" data-edit-rx="${escapeHtml(rx.prescriptionId)}">Edit</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-print-rx="${escapeHtml(rx.prescriptionId)}">View / Print</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-pdf-rx="${escapeHtml(rx.prescriptionId)}">PDF</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-doc-rx="${escapeHtml(rx.prescriptionId)}">DOC</button>
+            </div>
+          </td>
         </tr>`
         )
         .join("")
@@ -1074,7 +1090,9 @@ function renderPrescriptionsView() {
           <td>
             <div class="card-actions-row">
               <button type="button" class="btn btn-secondary btn-sm" data-edit-rx="${escapeHtml(rx.prescriptionId)}">Edit</button>
-              <button type="button" class="btn btn-ghost btn-sm" data-print-rx="${escapeHtml(rx.prescriptionId)}">Print</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-print-rx="${escapeHtml(rx.prescriptionId)}">View / Print</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-pdf-rx="${escapeHtml(rx.prescriptionId)}">PDF</button>
+              <button type="button" class="btn btn-ghost btn-sm" data-doc-rx="${escapeHtml(rx.prescriptionId)}">DOC</button>
             </div>
           </td>
         </tr>`
@@ -1220,7 +1238,12 @@ function createMedRow(med = {}) {
   row.innerHTML = `
     <input type="text" class="med-name" placeholder="Medication (e.g., Amoxicillin)" value="${escapeHtml(med.name || "")}" required>
     <input type="text" class="med-dosage" placeholder="Dosage (e.g., 500mg)" value="${escapeHtml(med.dosage || "")}">
-    <input type="text" class="med-freq" placeholder="Frequency (e.g., Twice daily)" value="${escapeHtml(med.frequency || "")}">
+    <input type="text" class="med-freq" placeholder="Frequency (e.g., 1-0-1)" value="${escapeHtml(med.frequency || "")}">
+    <select class="med-timing" aria-label="Timing with food">
+      ${["", "Before food", "After food", "With food", "Bedtime"]
+        .map((t) => `<option value="${t}"${(med.timing || "") === t ? " selected" : ""}>${t || "Timing"}</option>`)
+        .join("")}
+    </select>
     <input type="text" class="med-dur" placeholder="Duration (e.g., 5 days)" value="${escapeHtml(med.duration || "")}">
     <button type="button" class="btn btn-ghost btn-sm remove-med-btn" aria-label="Remove medication">&times;</button>
   `;
@@ -1239,6 +1262,9 @@ function resetRxEditor() {
   dom.rxDiagnosisInput.value = "";
   dom.rxFollowUpInput.value = "";
   dom.rxInstructionsInput.value = "";
+  [dom.rxComplaintsInput, dom.rxInvestigationsInput, dom.rxBpInput, dom.rxPulseInput, dom.rxTempInput, dom.rxWeightInput].forEach(
+    (el) => (el.value = "")
+  );
   dom.medRowsContainer.innerHTML = "";
   dom.medRowsContainer.appendChild(createMedRow());
 }
@@ -1256,6 +1282,12 @@ function loadRxIntoEditor(rxId) {
   dom.rxDiagnosisInput.value = rx.diagnosis || "";
   dom.rxFollowUpInput.value = rx.followUpDate || "";
   dom.rxInstructionsInput.value = rx.instructions || "";
+  dom.rxComplaintsInput.value = rx.complaints || "";
+  dom.rxInvestigationsInput.value = rx.investigations || "";
+  dom.rxBpInput.value = rx.vitals?.bp || "";
+  dom.rxPulseInput.value = rx.vitals?.pulse || "";
+  dom.rxTempInput.value = rx.vitals?.temperature || "";
+  dom.rxWeightInput.value = rx.vitals?.weight || "";
   dom.medRowsContainer.innerHTML = "";
   const meds = Array.isArray(rx.medications) && rx.medications.length ? rx.medications : [{}];
   meds.forEach((m) => dom.medRowsContainer.appendChild(createMedRow(m)));
@@ -1275,6 +1307,7 @@ async function handleRxSubmit(event) {
       name: row.querySelector(".med-name").value.trim(),
       dosage: row.querySelector(".med-dosage").value.trim(),
       frequency: row.querySelector(".med-freq").value.trim(),
+      timing: row.querySelector(".med-timing").value,
       duration: row.querySelector(".med-dur").value.trim(),
     }))
     .filter((m) => m.name);
@@ -1296,6 +1329,14 @@ async function handleRxSubmit(event) {
     medications,
     instructions: dom.rxInstructionsInput.value.trim(),
     followUpDate: dom.rxFollowUpInput.value,
+    complaints: dom.rxComplaintsInput.value.trim(),
+    investigations: dom.rxInvestigationsInput.value.trim(),
+    vitals: {
+      bp: dom.rxBpInput.value.trim(),
+      pulse: dom.rxPulseInput.value.trim(),
+      temperature: dom.rxTempInput.value.trim(),
+      weight: dom.rxWeightInput.value.trim(),
+    },
   };
 
   state.busy.rxSave = true;
@@ -1306,6 +1347,15 @@ async function handleRxSubmit(event) {
       isEdit ? `/prescriptions/${encodeURIComponent(state.editingRxId)}` : "/prescriptions",
       { method: isEdit ? "PUT" : "POST", body: JSON.stringify(payload) }
     );
+    // Generate the prescription PDF and store it next to the JSON in Source S3 (so it is backed up too).
+    let pdfNote = "";
+    try {
+      await saveRxPdfToS3(res.prescription);
+      pdfNote = " PDF copy saved to S3.";
+    } catch (pdfErr) {
+      pdfNote = ` (PDF copy not saved: ${pdfErr.message})`;
+    }
+    res.message += pdfNote;
     setBanner(dom.rxFeedbackBanner, "success", escapeHtml(res.message));
     addNotification(isEdit ? "Prescription Updated" : "Prescription Auto-Saved", res.message);
     resetRxEditor();
@@ -1319,44 +1369,57 @@ async function handleRxSubmit(event) {
   }
 }
 
-function openRxPrintModal(rxId) {
+/* ---------- Prescription document (template view, PDF, editable DOC) ---------- */
+function getRxView(rxId) {
   const rx = state.data.prescriptions.find((item) => item.prescriptionId === rxId);
-  if (!rx) return;
-  const medsRows = (rx.medications || [])
-    .map(
-      (m, i) => `
-      <tr>
-        <td>${i + 1}</td>
-        <td><strong>${escapeHtml(m.name)}</strong></td>
-        <td>${escapeHtml(m.dosage || "—")}</td>
-        <td>${escapeHtml(m.frequency || "—")}</td>
-        <td>${escapeHtml(m.duration || "—")}</td>
-      </tr>`
-    )
-    .join("");
-  dom.rxPrintContent.innerHTML = `
-    <div class="print-sheet">
-      <div class="print-sheet-header">
-        <div>
-          <strong style="font-size:18px;color:#0F2942;">MediVault Hospital</strong>
-          <div class="muted-text">Internal Clinical Prescription Record</div>
-        </div>
-        <div class="mono" style="text-align:right;">
-          <div>${escapeHtml(rx.prescriptionId)}</div>
-          <div>${escapeHtml(formatTimestamp(rx.updatedAt || rx.createdAt))}</div>
-        </div>
-      </div>
-      <p><strong>Patient:</strong> ${escapeHtml(rx.patientName || rx.patientId)} (<span class="mono">${escapeHtml(rx.patientId)}</span>)</p>
-      <p><strong>Doctor:</strong> ${escapeHtml(rx.doctorName)} &nbsp;|&nbsp; <strong>Diagnosis:</strong> ${escapeHtml(rx.diagnosis)}</p>
-      <table class="data-table" style="margin:12px 0;">
-        <thead><tr><th>#</th><th>Medication</th><th>Dosage</th><th>Frequency</th><th>Duration</th></tr></thead>
-        <tbody>${medsRows}</tbody>
-      </table>
-      <p><strong>Instructions:</strong> ${escapeHtml(rx.instructions || "Standard clinical follow-up.")}</p>
-      <p><strong>Follow-up Date:</strong> ${escapeHtml(rx.followUpDate || "As advised")}</p>
-    </div>
-  `;
+  if (!rx) return null;
+  const patient = state.data.patients.find((p) => p.patientId === rx.patientId);
+  return window.RxDoc.buildView(rx, patient);
+}
+
+function rxLibsReady(kind) {
+  if (!window.RxDoc) return false;
+  if (kind === "pdf") return Boolean(window.jspdf);
+  if (kind === "docx") return Boolean(window.docx);
+  return true;
+}
+
+function openRxPrintModal(rxId) {
+  const view = getRxView(rxId);
+  if (!view || !window.RxDoc) return;
+  state.printRxId = rxId;
+  dom.rxPrintContent.innerHTML = window.RxDoc.renderHtml(view);
   dom.rxPrintBackdrop.classList.remove("hidden");
+}
+
+async function downloadRxFile(rxId, kind) {
+  const view = getRxView(rxId);
+  if (!view) return;
+  if (!rxLibsReady(kind)) {
+    addNotification("Download Unavailable", "The document library could not be loaded. Check your internet connection and refresh.");
+    return;
+  }
+  try {
+    if (kind === "pdf") {
+      window.RxDoc.download(window.RxDoc.pdfBlob(view), `${window.RxDoc.fileBase(view)}.pdf`);
+    } else {
+      window.RxDoc.download(await window.RxDoc.docxBlob(view), `${window.RxDoc.fileBase(view)}.docx`);
+    }
+  } catch (err) {
+    addNotification("Download Failed", err.message);
+  }
+}
+
+/** Generates the PDF for a saved prescription and stores it beside its JSON in Source S3. */
+async function saveRxPdfToS3(rx) {
+  if (!rx || !rxLibsReady("pdf")) throw new Error("PDF library not loaded");
+  const patient = state.data.patients.find((p) => p.patientId === rx.patientId);
+  const view = window.RxDoc.buildView(rx, patient);
+  const base64 = await window.RxDoc.blobToBase64(window.RxDoc.pdfBlob(view));
+  await apiRequest(`/prescriptions/${encodeURIComponent(rx.prescriptionId)}`, {
+    method: "PUT",
+    body: JSON.stringify({ patientId: rx.patientId, pdfBase64: base64 }),
+  });
 }
 
 /* ---------- Medical Record Validation (> 2 MB Negative Testing) ---------- */
@@ -1568,16 +1631,18 @@ function bindCoreEvents() {
   dom.prescriptionsTableBody.addEventListener("click", (e) => {
     const editBtn = e.target.closest("[data-edit-rx]");
     if (editBtn) return loadRxIntoEditor(editBtn.dataset.editRx);
-    const printBtn = e.target.closest("[data-print-rx]");
-    if (printBtn) return openRxPrintModal(printBtn.dataset.printRx);
+    return handleRxDocClick(e);
   });
   dom.detailRxBody.addEventListener("click", (e) => {
     const editBtn = e.target.closest("[data-edit-rx]");
-    if (editBtn) loadRxIntoEditor(editBtn.dataset.editRx);
+    if (editBtn) return loadRxIntoEditor(editBtn.dataset.editRx);
+    return handleRxDocClick(e);
   });
   dom.closeRxPrintBtn.addEventListener("click", () => dom.rxPrintBackdrop.classList.add("hidden"));
   dom.doneRxPrintBtn.addEventListener("click", () => dom.rxPrintBackdrop.classList.add("hidden"));
   dom.printRxSheetBtn.addEventListener("click", () => window.print());
+  dom.downloadRxPdfBtn.addEventListener("click", () => downloadRxFile(state.printRxId, "pdf"));
+  dom.downloadRxDocBtn.addEventListener("click", () => downloadRxFile(state.printRxId, "docx"));
 
   // Medical Records Upload & Negative Testing
   dom.recordDropzone.addEventListener("click", () => dom.recordFileInput.click());
@@ -1611,6 +1676,15 @@ function bindCoreEvents() {
   dom.filterRecordsDept.addEventListener("change", renderRecordsView);
 }
 
+function handleRxDocClick(e) {
+  const printBtn = e.target.closest("[data-print-rx]");
+  if (printBtn) return openRxPrintModal(printBtn.dataset.printRx);
+  const pdfBtn = e.target.closest("[data-pdf-rx]");
+  if (pdfBtn) return downloadRxFile(pdfBtn.dataset.pdfRx, "pdf");
+  const docBtn = e.target.closest("[data-doc-rx]");
+  if (docBtn) return downloadRxFile(docBtn.dataset.docRx, "docx");
+}
+
 function init() {
   resetRxEditor();
   bindCoreEvents();
@@ -1621,3 +1695,527 @@ function init() {
 }
 
 document.addEventListener("DOMContentLoaded", init);
+
+// ---------------------------------------------------------------------------
+// Prescription document generator (clinic template preview, PDF and DOCX)
+// ---------------------------------------------------------------------------
+/**
+ * MediVault — Prescription document generator
+ * Builds a prescription (HTML preview, PDF, editable DOCX) in the clinic's letterhead layout.
+ * Runs entirely in the browser: no extra AWS service is needed.
+ *
+ * Libraries (loaded in index.html):  window.jspdf (jsPDF)  and  window.docx (docx)
+ * Edit CLINIC_PROFILE below to change the letterhead / footer on every prescription.
+ */
+(function (root) {
+  "use strict";
+
+  const CLINIC_PROFILE = {
+    clinicName: "MediVault Clinic & Diagnostics",
+    clinicShortLines: ["MEDIVAULT", "CLINIC"],
+    addressLine1: "Plot 12, Sector V",
+    addressLine2: "Salt Lake, Kolkata — 700091",
+    phone: "+91 98300 00000",
+    email: "clinic@medivault.example",
+    doctorCredentials: "MBBS, MD (General Medicine)",
+    doctorTitle: "Senior Consultant — General Medicine",
+    registration: "Reg. No.: WBMC-00000",
+    visitingHours: "9:00 AM – 3:00 PM (Friday Closed)",
+    mobile: "+91 98300 00000",
+    footerNote: "Please bring this prescription on your next visit.",
+    disclaimer: "Fictional data — academic project",
+  };
+
+  const GREEN = [74, 125, 82];
+  const BAND = [220, 234, 218];
+  const NAVY = [30, 41, 59];
+  const GREY = [100, 116, 139];
+
+  /* ---------- helpers ---------- */
+  function esc(v) {
+    return String(v ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function fmtDate(iso) {
+    if (!iso) return "";
+    const raw = String(iso);
+    const dateOnly = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw);
+    // Date-only values (e.g. follow-up date) must not shift a day in other time zones.
+    const d = dateOnly
+      ? new Date(Number(dateOnly[1]), Number(dateOnly[2]) - 1, Number(dateOnly[3]))
+      : new Date(raw);
+    if (Number.isNaN(d.getTime())) return raw;
+    return d.toLocaleDateString("en-IN", { day: "2-digit", month: "short", year: "numeric" });
+  }
+
+  function withDr(name) {
+    const n = String(name || "").trim();
+    if (!n) return "Dr. ____________";
+    return /^dr\.?\s/i.test(n) ? n : `Dr. ${n}`;
+  }
+
+  /** Normalise a stored prescription + patient profile into one flat object used by all renderers. */
+  function buildView(rx, patient) {
+    const p = patient || {};
+    const v = rx.vitals || {};
+    const vitals = [
+      ["BP", v.bp, "mmHg"],
+      ["Pulse", v.pulse, "bpm"],
+      ["Temp", v.temperature, "°F"],
+      ["Weight", v.weight, "kg"],
+    ]
+      .filter((x) => x[1])
+      .map(([l, val, u]) => `${l}: ${val} ${u}`);
+
+    const medications = (rx.medications || []).map((m, i) => ({
+      no: i + 1,
+      title: [m.name, m.dosage].filter(Boolean).join("  "),
+      detail: [m.frequency, m.timing, m.duration].filter(Boolean).join("  •  "),
+    }));
+
+    const gender = p.gender && p.gender !== "Unspecified" ? p.gender : "";
+    return {
+      rxId: rx.prescriptionId || "",
+      doctorName: withDr(rx.doctorName),
+      patientName: rx.patientName || p.fullName || rx.patientId || "",
+      patientId: rx.patientId || p.patientId || "",
+      ageSex: [p.age ? `${p.age} yrs` : "", gender].filter(Boolean).join(" / "),
+      date: fmtDate(rx.createdAt || rx.updatedAt),
+      complaints: rx.complaints || "",
+      vitals,
+      diagnosis: rx.diagnosis || "",
+      investigations: rx.investigations || "",
+      medications,
+      instructions: rx.instructions || "",
+      followUp: rx.followUpDate ? fmtDate(rx.followUpDate) : "",
+      clinic: CLINIC_PROFILE,
+    };
+  }
+
+  function fileBase(view) {
+    return `${view.rxId || "Prescription"}_${view.patientId || "patient"}`.replace(/[^A-Za-z0-9._-]/g, "_");
+  }
+
+  /* ---------- HTML preview / print ---------- */
+  function renderHtml(view) {
+    const c = view.clinic;
+    const leftBlock = (title, body) =>
+      body ? `<div class="rx-sec"><h4>${esc(title)}</h4><p>${esc(body).replace(/\n/g, "<br>")}</p></div>` : "";
+    const meds = view.medications
+      .map(
+        (m) => `<li><strong>${esc(m.title)}</strong>${m.detail ? `<span>${esc(m.detail)}</span>` : ""}</li>`
+      )
+      .join("");
+    return `
+    <div class="rx-paper">
+      <div class="rx-head">
+        <div class="rx-head-l">
+          <div class="rx-doc-name">${esc(view.doctorName)}</div>
+          <div class="rx-small strong">${esc(c.doctorCredentials)}</div>
+          <div class="rx-small strong">${esc(c.doctorTitle)}</div>
+          <div class="rx-small">${esc(c.registration)}</div>
+        </div>
+        <div class="rx-logo">
+          <div class="rx-logo-circle"><span></span></div>
+          <div class="rx-logo-text">${c.clinicShortLines.map(esc).join("<br>")}</div>
+        </div>
+        <div class="rx-head-r">
+          <div class="rx-clinic-name">Chamber : ${esc(c.clinicName)}</div>
+          <div class="rx-small">${esc(c.addressLine1)}</div>
+          <div class="rx-small">${esc(c.addressLine2)}</div>
+          <div class="rx-small">Phone : ${esc(c.phone)}</div>
+          <div class="rx-small">Email : ${esc(c.email)}</div>
+        </div>
+      </div>
+      <div class="rx-bar">
+        <span><b>Name :</b> ${esc(view.patientName)} <em>(${esc(view.patientId)})</em></span>
+        <span><b>Age / Sex :</b> ${esc(view.ageSex || "—")}</span>
+        <span><b>Date :</b> ${esc(view.date)}</span>
+      </div>
+      <div class="rx-body">
+        <aside class="rx-left">
+          ${leftBlock("Complaints", view.complaints)}
+          ${leftBlock("Vitals", view.vitals.join("\n"))}
+          ${leftBlock("Diagnosis", view.diagnosis)}
+          ${leftBlock("Investigations", view.investigations)}
+        </aside>
+        <section class="rx-right">
+          <div class="rx-symbol">Rx</div>
+          <ol class="rx-meds">${meds}</ol>
+          ${view.instructions ? `<div class="rx-sec"><h4>Advice / Instructions</h4><p>${esc(view.instructions).replace(/\n/g, "<br>")}</p></div>` : ""}
+          ${view.followUp ? `<p class="rx-follow"><b>Follow-up on:</b> ${esc(view.followUp)}</p>` : ""}
+          <div class="rx-sign"><div class="rx-sign-line"></div>Doctor's Signature</div>
+        </section>
+      </div>
+      <div class="rx-foot">
+        <div>Visiting Hours : ${esc(c.visitingHours)} &nbsp;|&nbsp; Mobile : ${esc(c.mobile)}</div>
+        <div>${esc(c.footerNote)}</div>
+      </div>
+      <div class="rx-meta">${esc(view.rxId)} &bull; Generated by MediVault &bull; ${esc(c.disclaimer)}</div>
+    </div>`;
+  }
+
+  /* ---------- PDF (jsPDF, vector text) ---------- */
+  function buildPdf(view) {
+    const { jsPDF } = root.jspdf;
+    const doc = new jsPDF({ unit: "mm", format: "a4" });
+    const c = view.clinic;
+    const L = 12; // left text margin
+    const R = 198; // right text edge
+    const DIV = 62; // vertical divider x
+    const BODY_TOP = 50;
+    const BODY_BOTTOM = 268;
+
+    const color = (rgb) => doc.setTextColor(rgb[0], rgb[1], rgb[2]);
+
+    function frame() {
+      // header
+      color(NAVY);
+      doc.setFont("helvetica", "bold").setFontSize(14);
+      doc.text(view.doctorName, L, 17);
+      doc.setFontSize(7.5);
+      doc.text(c.doctorCredentials, L, 22.5);
+      doc.text(c.doctorTitle, L, 26.5);
+      doc.setFont("helvetica", "normal").setFontSize(7);
+      color(GREY);
+      doc.text(c.registration, L, 30.5);
+
+      // logo
+      doc.setDrawColor(...GREEN).setLineWidth(0.6);
+      doc.circle(105, 19, 7);
+      doc.setFillColor(...GREEN);
+      doc.rect(103.7, 14.8, 2.6, 8.4, "F");
+      doc.rect(100.8, 17.7, 8.4, 2.6, "F");
+      doc.setFont("helvetica", "bold").setFontSize(6.5);
+      color(NAVY);
+      c.clinicShortLines.forEach((ln, i) => doc.text(ln, 105, 29.5 + i * 3, { align: "center" }));
+
+      // chamber
+      color(GREEN);
+      doc.setFont("helvetica", "bold").setFontSize(10);
+      doc.text(`Chamber : ${c.clinicName}`, R, 16, { align: "right" });
+      color(GREY);
+      doc.setFont("helvetica", "normal").setFontSize(7.5);
+      doc.text(c.addressLine1, R, 22, { align: "right" });
+      doc.text(c.addressLine2, R, 26, { align: "right" });
+      doc.text(`Phone : ${c.phone}`, R, 30, { align: "right" });
+      doc.text(`Email : ${c.email}`, R, 34, { align: "right" });
+
+      // rules + patient bar
+      doc.setDrawColor(...NAVY).setLineWidth(0.3);
+      doc.line(10, 40, 200, 40);
+      color(NAVY);
+      doc.setFontSize(9);
+      doc.setFont("helvetica", "bold");
+      doc.text("Name :", L, 45.5);
+      doc.text("Age / Sex :", 116, 45.5);
+      doc.text("Date :", 160, 45.5);
+      doc.setFont("helvetica", "normal");
+      const nameTxt = `${view.patientName} (${view.patientId})`;
+      doc.text(doc.splitTextToSize(nameTxt, 78)[0], L + 12, 45.5);
+      doc.text(view.ageSex || "-", 116 + 19, 45.5);
+      doc.text(view.date, 160 + 10, 45.5);
+      doc.line(10, 49, 200, 49);
+
+      // divider
+      doc.line(DIV, 49, DIV, BODY_BOTTOM);
+
+      // footer band
+      doc.setFillColor(...BAND);
+      doc.rect(10, 270, 190, 11, "F");
+      color(NAVY);
+      doc.setFontSize(7.5);
+      doc.text(`Visiting Hours : ${c.visitingHours}   |   Mobile : ${c.mobile}`, 105, 274.5, { align: "center" });
+      doc.text(c.footerNote, 105, 278.2, { align: "center" });
+    }
+
+    frame();
+
+    // left column (page 1 only)
+    let ly = BODY_TOP + 6;
+    const leftW = DIV - L - 4;
+    const leftSection = (title, text) => {
+      if (!text || ly > BODY_BOTTOM - 6) return;
+      doc.setFont("helvetica", "bold").setFontSize(7.5);
+      color(GREEN);
+      doc.text(title.toUpperCase(), L, ly);
+      ly += 4;
+      doc.setFont("helvetica", "normal").setFontSize(8.5);
+      color(NAVY);
+      const lines = doc.splitTextToSize(text, leftW);
+      for (const ln of lines) {
+        if (ly > BODY_BOTTOM - 4) return;
+        doc.text(ln, L, ly);
+        ly += 4;
+      }
+      ly += 3;
+    };
+    leftSection("Complaints", view.complaints);
+    leftSection("Vitals", view.vitals.join("\n"));
+    leftSection("Diagnosis", view.diagnosis);
+    leftSection("Investigations", view.investigations);
+
+    // right column
+    const RX = DIV + 6;
+    const rightW = R - RX;
+    let y = BODY_TOP + 14;
+    color(NAVY);
+    doc.setFont("times", "bolditalic").setFontSize(28);
+    doc.text("Rx", RX, y);
+    y += 11;
+
+    const newPage = () => {
+      doc.addPage();
+      frame();
+      y = BODY_TOP + 8;
+    };
+
+    for (const m of view.medications) {
+      const titleLines = doc.splitTextToSize(`${m.no}.  ${m.title}`, rightW);
+      const detailLines = m.detail ? doc.splitTextToSize(m.detail, rightW - 6) : [];
+      const need = titleLines.length * 5 + detailLines.length * 4.2 + 4;
+      if (y + need > 250) newPage();
+      doc.setFont("helvetica", "bold").setFontSize(10.5);
+      color(NAVY);
+      doc.text(titleLines, RX, y);
+      y += titleLines.length * 5;
+      if (detailLines.length) {
+        doc.setFont("helvetica", "normal").setFontSize(9);
+        color(GREY);
+        doc.text(detailLines, RX + 6, y);
+        y += detailLines.length * 4.2;
+      }
+      y += 4;
+    }
+
+    if (view.instructions) {
+      const lines = doc.splitTextToSize(view.instructions, rightW);
+      if (y + 6 + lines.length * 4.4 > 250) newPage();
+      y += 2;
+      doc.setFont("helvetica", "bold").setFontSize(7.5);
+      color(GREEN);
+      doc.text("ADVICE / INSTRUCTIONS", RX, y);
+      y += 4.5;
+      doc.setFont("helvetica", "normal").setFontSize(9.5);
+      color(NAVY);
+      doc.text(lines, RX, y);
+      y += lines.length * 4.4 + 2;
+    }
+
+    if (view.followUp) {
+      if (y > 248) newPage();
+      doc.setFont("helvetica", "bold").setFontSize(9.5);
+      color(NAVY);
+      doc.text(`Follow-up on: ${view.followUp}`, RX, y + 3);
+    }
+
+    // signature on the last page
+    doc.setDrawColor(...NAVY).setLineWidth(0.3);
+    doc.line(150, 258, 196, 258);
+    doc.setFont("helvetica", "normal").setFontSize(7.5);
+    color(GREY);
+    doc.text("Doctor's Signature", 173, 262, { align: "center" });
+
+    // meta line + page numbers
+    const total = doc.getNumberOfPages();
+    for (let i = 1; i <= total; i++) {
+      doc.setPage(i);
+      doc.setFont("helvetica", "normal").setFontSize(6.5);
+      color(GREY);
+      doc.text(`${view.rxId} • Generated by MediVault • ${c.disclaimer}`, 105, 286, { align: "center" });
+      if (total > 1) doc.text(`Page ${i} of ${total}`, 198, 286, { align: "right" });
+    }
+    return doc;
+  }
+
+  /* ---------- DOCX (editable in Word / Google Docs / LibreOffice) ---------- */
+  function buildDocx(view) {
+    const d = root.docx;
+    const {
+      Document, Paragraph, TextRun, Table, TableRow, TableCell,
+      WidthType, BorderStyle, AlignmentType, ShadingType, HeightRule,
+    } = d;
+    const c = view.clinic;
+    const G = "4A7D52", N = "1E293B", GR = "64748B", BANDHEX = "DCEADA";
+
+    const none = { style: BorderStyle.NONE, size: 0, color: "FFFFFF" };
+    const line = { style: BorderStyle.SINGLE, size: 6, color: N };
+    const noB = { top: none, bottom: none, left: none, right: none };
+
+    const run = (text, o = {}) =>
+      new TextRun({ text: String(text ?? ""), font: "Calibri", size: o.size || 18, bold: o.bold, italics: o.italics, color: o.color || N, break: o.br });
+    const para = (kids, o = {}) =>
+      new Paragraph({
+        children: Array.isArray(kids) ? kids : [kids],
+        alignment: o.align,
+        spacing: { before: o.before || 0, after: o.after ?? 40 },
+        shading: o.shading,
+      });
+    const cell = (children, width, o = {}) =>
+      new TableCell({
+        children,
+        width: { size: width, type: WidthType.DXA },
+        borders: o.borders || noB,
+        margins: { top: 80, bottom: 80, left: 120, right: 120 },
+        verticalAlign: o.valign,
+      });
+
+    // header
+    const header = new Table({
+      width: { size: 10772, type: WidthType.DXA },
+      columnWidths: [4300, 2000, 4472],
+      rows: [
+        new TableRow({
+          children: [
+            cell(
+              [
+                para(run(view.doctorName, { size: 28, bold: true })),
+                para(run(c.doctorCredentials, { size: 15, bold: true })),
+                para(run(c.doctorTitle, { size: 15, bold: true })),
+                para(run(c.registration, { size: 14, color: GR })),
+              ],
+              4300
+            ),
+            cell(
+              [
+                para(run("✚", { size: 44, bold: true, color: G }), { align: AlignmentType.CENTER, after: 0 }),
+                ...c.clinicShortLines.map((t) => para(run(t, { size: 13, bold: true }), { align: AlignmentType.CENTER, after: 0 })),
+              ],
+              2000
+            ),
+            cell(
+              [
+                para(run(`Chamber : ${c.clinicName}`, { size: 20, bold: true, color: G }), { align: AlignmentType.RIGHT }),
+                para(run(c.addressLine1, { size: 15, color: GR }), { align: AlignmentType.RIGHT, after: 10 }),
+                para(run(c.addressLine2, { size: 15, color: GR }), { align: AlignmentType.RIGHT, after: 10 }),
+                para(run(`Phone : ${c.phone}`, { size: 15, color: GR }), { align: AlignmentType.RIGHT, after: 10 }),
+                para(run(`Email : ${c.email}`, { size: 15, color: GR }), { align: AlignmentType.RIGHT, after: 10 }),
+              ],
+              4472
+            ),
+          ],
+        }),
+      ],
+    });
+
+    // patient bar
+    const barB = { top: line, bottom: line, left: none, right: none };
+    const bar = new Table({
+      width: { size: 10772, type: WidthType.DXA },
+      columnWidths: [5200, 2900, 2672],
+      rows: [
+        new TableRow({
+          children: [
+            cell([para([run("Name :  ", { bold: true, size: 19 }), run(`${view.patientName} (${view.patientId})`, { size: 19 })], { after: 0 })], 5200, { borders: barB }),
+            cell([para([run("Age / Sex :  ", { bold: true, size: 19 }), run(view.ageSex || "-", { size: 19 })], { after: 0 })], 2900, { borders: barB }),
+            cell([para([run("Date :  ", { bold: true, size: 19 }), run(view.date, { size: 19 })], { after: 0 })], 2672, { borders: barB }),
+          ],
+        }),
+      ],
+    });
+
+    // body
+    const secTitle = (t) => para(run(t.toUpperCase(), { size: 15, bold: true, color: G }), { before: 120, after: 30 });
+    const secText = (t) =>
+      String(t)
+        .split("\n")
+        .map((ln) => para(run(ln, { size: 17 }), { after: 20 }));
+    const leftKids = [];
+    const addLeft = (title, text) => {
+      if (!text) return;
+      leftKids.push(secTitle(title), ...secText(text));
+    };
+    addLeft("Complaints", view.complaints);
+    addLeft("Vitals", view.vitals.join("\n"));
+    addLeft("Diagnosis", view.diagnosis);
+    addLeft("Investigations", view.investigations);
+    if (!leftKids.length) leftKids.push(para(run(" ")));
+
+    const rightKids = [para(run("Rx", { size: 56, bold: true, italics: true }), { after: 80 })];
+    for (const m of view.medications) {
+      rightKids.push(para(run(`${m.no}.  ${m.title}`, { size: 21, bold: true }), { before: 80, after: 10 }));
+      if (m.detail) rightKids.push(para(run(`      ${m.detail}`, { size: 18, color: GR }), { after: 40 }));
+    }
+    if (view.instructions) {
+      rightKids.push(secTitle("Advice / Instructions"), ...secText(view.instructions));
+    }
+    if (view.followUp) {
+      rightKids.push(para([run("Follow-up on: ", { bold: true, size: 19 }), run(view.followUp, { size: 19 })], { before: 160 }));
+    }
+    rightKids.push(
+      para(run("______________________________", { color: N }), { align: AlignmentType.RIGHT, before: 700, after: 0 }),
+      para(run("Doctor's Signature", { size: 15, color: GR }), { align: AlignmentType.RIGHT })
+    );
+
+    const body = new Table({
+      width: { size: 10772, type: WidthType.DXA },
+      columnWidths: [2500, 8272],
+      rows: [
+        new TableRow({
+          height: { value: 10800, rule: HeightRule.ATLEAST },
+          children: [
+            cell(leftKids, 2500, { borders: { ...noB, right: line } }),
+            cell(rightKids, 8272),
+          ],
+        }),
+      ],
+    });
+
+    const footer = new Paragraph({
+      alignment: AlignmentType.CENTER,
+      spacing: { before: 120, after: 60 },
+      shading: { type: ShadingType.CLEAR, fill: BANDHEX, color: "auto" },
+      children: [
+        run(`Visiting Hours : ${c.visitingHours}   |   Mobile : ${c.mobile}`, { size: 15 }),
+        run(c.footerNote, { size: 15, br: 1 }),
+      ],
+    });
+    const meta = para(run(`${view.rxId} • Generated by MediVault • ${c.disclaimer}`, { size: 13, color: GR }), { align: AlignmentType.CENTER });
+
+    return new Document({
+      creator: "MediVault",
+      title: `Prescription ${view.rxId}`,
+      sections: [
+        {
+          properties: { page: { size: { width: 11906, height: 16838 }, margin: { top: 500, bottom: 500, left: 567, right: 567 } } },
+          children: [header, bar, body, footer, meta],
+        },
+      ],
+    });
+  }
+
+  /* ---------- outputs ---------- */
+  function pdfBlob(view) {
+    return buildPdf(view).output("blob");
+  }
+  async function docxBlob(view) {
+    return root.docx.Packer.toBlob(buildDocx(view));
+  }
+  function blobToBase64(blob) {
+    return new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result || "").split(",", 2)[1] || "");
+      r.onerror = () => reject(new Error("Could not read generated PDF."));
+      r.readAsDataURL(blob);
+    });
+  }
+  function download(blob, filename) {
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 2000);
+  }
+
+  const api = { CLINIC_PROFILE, buildView, fileBase, renderHtml, buildPdf, buildDocx, pdfBlob, docxBlob, blobToBase64, download };
+  root.RxDoc = api;
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+})(typeof globalThis !== "undefined" ? globalThis : window);

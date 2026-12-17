@@ -1106,12 +1106,13 @@ code,
 
 .med-row {
   display: grid;
-  grid-template-columns: 1.85fr 0.9fr 1fr 0.9fr auto;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 0.8fr) minmax(0, 0.9fr) minmax(0, 1fr) minmax(0, 0.9fr) auto;
   gap: 8px;
   align-items: center;
 }
 
-.med-row input {
+.med-row input,
+.med-row select {
   height: 36px;
   padding: 0 10px;
   border: 1px solid var(--border-strong);
@@ -1655,5 +1656,250 @@ code,
 
   .diag-row dd {
     text-align: left;
+  }
+}
+
+/* ---------- Prescription template (on-screen view, print) ---------- */
+.rx-vitals-grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.modal-dialog-wide {
+  max-width: 860px;
+}
+
+.rx-paper {
+  --rx-green: #4a7d52;
+  --rx-band: #dceada;
+  --rx-ink: #1e293b;
+  --rx-grey: #64748b;
+  background: #ffffff;
+  color: var(--rx-ink);
+  border: 1px solid var(--border-hairline);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.rx-head {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 12px;
+  align-items: start;
+  padding: 14px 16px 10px;
+}
+
+.rx-head-r {
+  text-align: right;
+}
+
+.rx-doc-name {
+  font-size: 18px;
+  font-weight: 700;
+  margin-bottom: 2px;
+}
+
+.rx-clinic-name {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--rx-green);
+  margin-bottom: 2px;
+}
+
+.rx-small {
+  font-size: 11px;
+  color: var(--rx-grey);
+}
+
+.rx-small.strong {
+  color: var(--rx-ink);
+  font-weight: 600;
+}
+
+.rx-logo {
+  text-align: center;
+}
+
+.rx-logo-circle {
+  width: 46px;
+  height: 46px;
+  margin: 0 auto 4px;
+  border: 2px solid var(--rx-green);
+  border-radius: 50%;
+  position: relative;
+}
+
+.rx-logo-circle span::before,
+.rx-logo-circle span::after {
+  content: "";
+  position: absolute;
+  background: var(--rx-green);
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+}
+
+.rx-logo-circle span::before {
+  width: 8px;
+  height: 26px;
+}
+
+.rx-logo-circle span::after {
+  width: 26px;
+  height: 8px;
+}
+
+.rx-logo-text {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.4px;
+}
+
+.rx-bar {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 16px;
+  border-top: 1px solid var(--rx-ink);
+  border-bottom: 1px solid var(--rx-ink);
+}
+
+.rx-bar em {
+  font-style: normal;
+  color: var(--rx-grey);
+}
+
+.rx-body {
+  display: grid;
+  grid-template-columns: 190px minmax(0, 1fr);
+  min-height: 460px;
+}
+
+.rx-left {
+  padding: 12px 14px;
+  border-right: 1px solid var(--rx-ink);
+}
+
+.rx-right {
+  padding: 8px 18px 14px;
+  position: relative;
+}
+
+.rx-sec h4 {
+  margin: 10px 0 2px;
+  font-size: 10.5px;
+  letter-spacing: 0.5px;
+  text-transform: uppercase;
+  color: var(--rx-green);
+}
+
+.rx-sec p {
+  margin: 0;
+}
+
+.rx-symbol {
+  font-family: "Times New Roman", Georgia, serif;
+  font-size: 34px;
+  font-weight: 700;
+  font-style: italic;
+  line-height: 1.1;
+}
+
+.rx-meds {
+  margin: 8px 0 12px;
+  padding-left: 22px;
+}
+
+.rx-meds li {
+  margin-bottom: 10px;
+  font-size: 14px;
+}
+
+.rx-meds li span {
+  display: block;
+  font-size: 12px;
+  color: var(--rx-grey);
+}
+
+.rx-follow {
+  margin: 14px 0 0;
+}
+
+.rx-sign {
+  margin: 40px 0 0 auto;
+  width: 200px;
+  text-align: center;
+  font-size: 11px;
+  color: var(--rx-grey);
+}
+
+.rx-sign-line {
+  border-top: 1px solid var(--rx-ink);
+  margin-bottom: 3px;
+}
+
+.rx-foot {
+  background: var(--rx-band);
+  text-align: center;
+  font-size: 11px;
+  padding: 8px 12px;
+}
+
+.rx-meta {
+  text-align: center;
+  font-size: 10px;
+  color: var(--rx-grey);
+  padding: 6px 0 8px;
+}
+
+@media (max-width: 720px) {
+  .rx-head {
+    grid-template-columns: 1fr;
+  }
+  .rx-head-r {
+    text-align: left;
+  }
+  .rx-body {
+    grid-template-columns: 1fr;
+  }
+  .rx-left {
+    border-right: none;
+    border-bottom: 1px solid var(--rx-ink);
+  }
+  .rx-vitals-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media print {
+  @page {
+    size: A4;
+    margin: 8mm;
+  }
+
+  body:has(#rxPrintBackdrop:not(.hidden)) > *:not(#rxPrintBackdrop) {
+    display: none !important;
+  }
+
+  .modal-dialog-wide {
+    max-height: none;
+    overflow: visible;
+    padding: 0;
+  }
+
+  .rx-paper {
+    border: none;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  .rx-body {
+    min-height: 235mm;
   }
 }
