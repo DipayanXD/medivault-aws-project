@@ -525,6 +525,36 @@
                 </div>
               </div>
 
+              <div class="form-grid">
+                <div class="field">
+                  <label for="rxComplaintsInput">Chief Complaints</label>
+                  <textarea id="rxComplaintsInput" rows="2" placeholder="e.g., Fever for 3 days, dry cough"></textarea>
+                </div>
+                <div class="field">
+                  <label for="rxInvestigationsInput">Investigations Advised</label>
+                  <textarea id="rxInvestigationsInput" rows="2" placeholder="e.g., CBC, Chest X-ray"></textarea>
+                </div>
+              </div>
+
+              <div class="form-grid rx-vitals-grid">
+                <div class="field">
+                  <label for="rxBpInput">BP (mmHg)</label>
+                  <input type="text" id="rxBpInput" placeholder="120/80" maxlength="12">
+                </div>
+                <div class="field">
+                  <label for="rxPulseInput">Pulse (bpm)</label>
+                  <input type="text" id="rxPulseInput" placeholder="80" maxlength="6">
+                </div>
+                <div class="field">
+                  <label for="rxTempInput">Temp (&deg;F)</label>
+                  <input type="text" id="rxTempInput" placeholder="98.6" maxlength="6">
+                </div>
+                <div class="field">
+                  <label for="rxWeightInput">Weight (kg)</label>
+                  <input type="text" id="rxWeightInput" placeholder="65" maxlength="6">
+                </div>
+              </div>
+
               <div class="meds-section">
                 <div class="meds-header">
                   <h3>Medications</h3>
@@ -1113,7 +1143,7 @@
 
   <!-- Prescription Print / Export Modal -->
   <div class="modal-backdrop hidden" id="rxPrintBackdrop" role="dialog" aria-modal="true" aria-labelledby="rxPrintModalTitle">
-    <div class="modal-dialog">
+    <div class="modal-dialog modal-dialog-wide">
       <div class="modal-header no-print">
         <h2 id="rxPrintModalTitle">Prescription Sheet</h2>
         <button type="button" class="icon-btn" id="closeRxPrintBtn" aria-label="Close print preview">
@@ -1125,12 +1155,17 @@
       </div>
       <div id="rxPrintContent"></div>
       <div class="card-actions-row no-print" style="margin-top:16px;">
-        <button type="button" class="btn btn-primary" id="printRxSheetBtn">Print / Save PDF</button>
-        <button type="button" class="btn btn-secondary" id="doneRxPrintBtn">Close</button>
+        <button type="button" class="btn btn-primary" id="printRxSheetBtn">Print</button>
+        <button type="button" class="btn btn-teal" id="downloadRxPdfBtn">Download PDF</button>
+        <button type="button" class="btn btn-secondary" id="downloadRxDocBtn">Download DOC (editable)</button>
+        <button type="button" class="btn btn-ghost" id="doneRxPrintBtn">Close</button>
       </div>
     </div>
   </div>
 
+  <!-- Prescription document generators (PDF + editable DOCX), run fully in the browser -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

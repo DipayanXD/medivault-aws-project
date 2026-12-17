@@ -416,6 +416,8 @@ def _handle_list_patients(
 
     rx_counts: dict[str, int] = {}
     for rel in rx_objs:
+        if not rel.endswith(".json"):
+            continue  # skip generated PDF copies
         pid = rel.split("/", 1)[0]
         rx_counts[pid] = rx_counts.get(pid, 0) + 1
 
@@ -628,10 +630,59 @@ def _validate_medications(raw_meds: Any) -> list[dict[str, str]]:
                 "name": name,
                 "dosage": str(med.get("dosage") or "").strip(),
                 "frequency": str(med.get("frequency") or "").strip(),
+                "timing": str(med.get("timing") or "").strip()[:20],
                 "duration": str(med.get("duration") or "").strip(),
             }
         )
     return cleaned
+
+
+def _clean_vitals(raw: Any) -> dict[str, str]:
+    raw = raw if isinstance(raw, dict) else {}
+    return {key: str(raw.get(key) or "").strip()[:12] for key in ("bp", "pulse", "temperature", "weight")}
+
+
+def _store_prescription_pdf(
+    s3_client: Any,
+    source_bucket: str,
+    json_key: str,
+    rx_id: str,
+    patient_id: str,
+    pdf_b64: Any,
+) -> dict[str, Any]:
+    """Store the browser-generated prescription PDF next to its JSON (same S3 prefix => auto-backed-up)."""
+    if not isinstance(pdf_b64, str) or not pdf_b64.strip():
+        return _response(400, {"error": "pdfBase64 must be a non-empty Base64 string."})
+    encoded = pdf_b64.strip()
+    max_size = _get_max_file_size_bytes()
+    # Reject oversized payloads before decoding them into memory.
+    if len(encoded) > 4 * ((max_size + 2) // 3):
+        return _response(413, {"error": "Generated prescription PDF exceeds the 2 MB limit."})
+    try:
+        pdf_bytes = base64.b64decode(encoded, validate=True)
+    except (binascii.Error, ValueError):
+        return _response(400, {"error": "Invalid Base64 PDF payload."})
+    if not pdf_bytes.startswith(b"%PDF"):
+        return _response(400, {"error": "Payload is not a valid PDF file."})
+    if len(pdf_bytes) > max_size:
+        return _response(413, {"error": "Generated prescription PDF exceeds the 2 MB limit."})
+
+    pdf_key = f"{json_key[: -len('.json')]}.pdf" if json_key.endswith(".json") else f"{json_key}.pdf"
+    put_res = s3_client.put_object(
+        Bucket=source_bucket,
+        Key=pdf_key,
+        Body=pdf_bytes,
+        ContentType="application/pdf",
+        Metadata={"patient-id": patient_id, "prescription-id": rx_id},
+    )
+    return _response(
+        200,
+        {
+            "message": f"Prescription PDF for {rx_id} saved to Source S3 ({pdf_key}).",
+            "pdfKey": pdf_key,
+            "versionId": put_res.get("VersionId"),
+        },
+    )
 
 
 def _handle_create_prescription(
@@ -675,6 +726,9 @@ def _handle_create_prescription(
         "medications": medications,
         "instructions": str(body.get("instructions") or "").strip(),
         "followUpDate": str(body.get("followUpDate") or "").strip(),
+        "complaints": str(body.get("complaints") or "").strip()[:500],
+        "investigations": str(body.get("investigations") or "").strip()[:500],
+        "vitals": _clean_vitals(body.get("vitals")),
         "createdAt": now_iso,
         "updatedAt": now_iso,
         "updatedByRole": user_role,
@@ -737,6 +791,17 @@ def _handle_update_prescription(
     if not isinstance(existing, dict):
         return _response(404, {"error": f"Prescription '{safe_rx_id}' could not be loaded."})
 
+    pdf_only = set(body.keys()) <= {"patientId", "pdfBase64"}
+    if "pdfBase64" in body and pdf_only:
+        return _store_prescription_pdf(
+            s3_client,
+            source_bucket,
+            target_key,
+            safe_rx_id,
+            str(existing.get("patientId", "")),
+            body.get("pdfBase64"),
+        )
+
     doctor_name = str(body.get("doctorName", existing.get("doctorName", ""))).strip()
     diagnosis = str(body.get("diagnosis", existing.get("diagnosis", ""))).strip()
     if not doctor_name or not diagnosis:
@@ -756,10 +821,26 @@ def _handle_update_prescription(
         "medications": medications,
         "instructions": str(body.get("instructions", existing.get("instructions", ""))).strip(),
         "followUpDate": str(body.get("followUpDate", existing.get("followUpDate", ""))).strip(),
+        "complaints": str(body.get("complaints", existing.get("complaints", ""))).strip()[:500],
+        "investigations": str(body.get("investigations", existing.get("investigations", ""))).strip()[:500],
+        "vitals": _clean_vitals(body["vitals"]) if "vitals" in body else existing.get("vitals", {}),
         "updatedAt": _utc_iso(),
         "updatedByRole": user_role,
         "s3Key": target_key,
     }
+
+    # Combined edit + PDF request: validate the JSON update before writing either object.
+    if "pdfBase64" in body:
+        pdf_res = _store_prescription_pdf(
+            s3_client,
+            source_bucket,
+            target_key,
+            safe_rx_id,
+            str(existing.get("patientId", "")),
+            body.get("pdfBase64"),
+        )
+        if pdf_res.get("statusCode") != 200:
+            return pdf_res
 
     put_res = s3_client.put_object(
         Bucket=source_bucket,
